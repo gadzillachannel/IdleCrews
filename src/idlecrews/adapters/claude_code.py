@@ -103,7 +103,7 @@ def _map_tool_activity(tool_name: str) -> CrewActivity:
 def _project_from_cwd(cwd: str, fallback_dir: str) -> str:
     clean = str(cwd or "").strip().rstrip("/\\")
     if clean:
-        base = os.path.basename(clean)
+        base = clean.replace("\\", "/").rsplit("/", 1)[-1]
         if base:
             return base[:48]
     fb = str(fallback_dir or "").strip()

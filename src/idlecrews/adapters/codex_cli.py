@@ -176,7 +176,7 @@ class CodexCliAdapter(AgentAdapter):
         if ev_type in ("session_meta", "turn_context"):
             cwd = payload.get("cwd")
             if isinstance(cwd, str) and cwd.strip():
-                base = os.path.basename(cwd.strip().rstrip("/\\"))
+                base = cwd.strip().rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
                 if base:
                     track.project = base[:48]
             model = payload.get("model")

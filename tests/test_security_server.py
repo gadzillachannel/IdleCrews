@@ -91,8 +91,11 @@ class SecurityServerTests(unittest.TestCase):
     def test_strict_overlay_token_prevents_consent_bypass_and_partial_mutation(self) -> None:
         import sys
         if sys.platform != "win32":
-            return
-        from idlecrews.overlay_win import WindowsOverlayApp
+            self.skipTest("Windows overlay test")
+        try:
+            from idlecrews.overlay_win import WindowsOverlayApp
+        except ImportError:
+            self.skipTest("optional Windows overlay deps not installed")
 
         app = WindowsOverlayApp.__new__(WindowsOverlayApp)
         app._overlay_token = "secret-tok-123"

@@ -75,6 +75,9 @@ def build_web_demo(out_dir: Path) -> None:
     html = html.replace("  <title>", meta_tags, 1)
 
     (out_dir / "index.html").write_text(html, encoding="utf-8")
+    ico_src = ROOT / "packaging" / "IdleCrews.ico"
+    if ico_src.is_file():
+        shutil.copy2(ico_src, out_dir / "favicon.ico")
     # Disable Jekyll processing on GitHub Pages so files serve verbatim
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
