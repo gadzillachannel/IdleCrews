@@ -1,0 +1,35 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Runtime profiles, logs & user-local configs (NEVER commit personal data!)
+.overlay_profile/
+edge_profile/
+logs/
+*.log
+*.bak
+*.zip
+config/*.json
+config/*.tmp
+!config/*.example.json
+
+# Secrets & local maintainer overrides
+.env
+.env.*
+*.pem
+*.key
+.release_denylist.local
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

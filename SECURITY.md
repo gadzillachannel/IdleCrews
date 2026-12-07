@@ -1,0 +1,46 @@
+# Security Policy
+
+## Local-Only Design
+
+IdleCrews is engineered as a strictly local desktop companion:
+
+- **Zero AI tokens & zero telemetry:** IdleCrews never calls external LLM APIs, never phones home, and performs zero outbound network requests during normal operation.
+- **Loopback binding by default:** The embedded HTTP/SSE server binds exclusively to `127.0.0.1:47821` and refuses non-loopback `--host` addresses unless the user explicitly passes `--allow-lan`.
+- **Hardened localhost HTTP server (`src/idlecrews/server.py`):**
+  - Enforces loopback `Host` header validation on GET and POST requests (mitigates DNS rebinding).
+  - Enforces `Origin` / `Referer` / `Sec-Fetch-Site` + `Content-Type: application/json` validation on mutating POST endpoints (mitigates cross-site request forgery).
+  - Rejects non-finite JSON constants (`NaN`, `Infinity`), oversized payloads, and path traversal attempts.
+  - Emits `X-Frame-Options: DENY`, `Content-Security-Policy` (`frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+  - Even when `--allow-lan` is explicitly enabled, `/api/privacy`, `/api/rename`, and `/api/overlay/*` remain restricted strictly to loopback clients. Note that enabling `--allow-lan` intentionally allows LAN peers on your trusted local network to view the stage, toggle display mode/theme/language, trigger Demo actions, and post webhook events to `/api/event` — do not enable `--allow-lan` on untrusted public Wi-Fi.
+- **Overlay authentication token:** Viewport metrics, opt-in screen-scan consent changes (`/api/overlay/blank` & `/api/overlay/settings`), log-folder open actions, and Antigravity hook changes strictly verify the per-launch cryptographic `_overlay_token` using constant-time `secrets.compare_digest` (returning HTTP `403` on missing/invalid tokens).
+- **Opt-in screen scan (`blank_finder.py`):** Disabled by default. Requires explicit user consent, reads only a low-resolution grayscale thumbnail in RAM (~5 ms), never writes images to disk, never uploads data, and can be revoked anytime from Quick Menu (`Revoke Scan`) or System Tray.
+- **Zero-token local privacy redaction (`privacy.py`):** Defaults to `Safe` mode, redacting OS file paths, database URIs (`postgres://`, `mongodb+srv://`, `redis://`), IPv4 addresses, `host:port`, emails, phone numbers, API tokens (`sk-`, `sk_live_`, `whsec_`, `hf_`, `ghp_`, `gho_`, `npm_`, `glpat-`, `gsk_`, JWTs), and sensitive topic keywords locally before rendering UI labels.
+
+## Windows API Usage (Desktop Overlay Only)
+
+On Windows, the optional native overlay (`src/idlecrews/overlay_win.py` and `src/idlecrews/blank_finder.py`) uses only minimal read-only window/cursor APIs:
+
+| Win32 API | Purpose | What It NEVER Does |
+| --- | --- | --- |
+| `GetAsyncKeyState` (`VK_LBUTTON` / `VK_RBUTTON` / `VK_MBUTTON` only) | Detect active mouse drag/click so Dodge Mouse stays out of your way | **Never** reads keyboard keys or logs keystrokes |
+| `GetCursorPos` | Read cursor coordinates for Smart Dodge Mouse & drag handling | Never records or transmits pointer history |
+| `EnumWindows` / `GetWindowRect` / `GetWindowText` | Locate open AI IDE / Local AI window bounds for docking and focus | Never injects into or modifies other apps |
+| `BitBlt` (strictly **opt-in**, off by default) | Read a low-res grayscale thumbnail in RAM (~5 ms) to find calm blank space & auto-match light/dark theme | Never saves screenshots to disk or sends data over the network |
+
+## Privacy Policy & Network Statement
+
+> **This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.**
+
+- No analytics, telemetry upload, crash reporting, license checks, or external API calls are performed.
+- Local third-party tool detection probes strictly `127.0.0.1` / `::1` loopback ports only.
+- All release artifacts are built transparently from this public GPL-3.0 repository via GitHub Actions (`.github/workflows/release.yml`) with published `SHA256SUMS.txt`.
+
+## Supported Versions
+
+| Version | Supported |
+| --- | :---: |
+| 1.0.x | Yes |
+
+## Reporting a Vulnerability
+
+If you discover a security or privacy issue in IdleCrews, please report it responsibly by opening a private security advisory on the repository (or contacting Gadzilla Channel directly) with reproduction steps. Please avoid publishing exploit details before a fix is released.

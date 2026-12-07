@@ -1,0 +1,600 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read-only native Claude Code transcript adapter (~/.claude/projects/*/*.jsonl).
+
+Zero AI tokens, zero hooks required, zero mutation of ~/.claude/settings.json:
+- Discovers active & recent Claude Code JSONL transcripts (including nested
+  `*/subagents/agent-*.jsonl` files) by file mtime with incremental byte-offset tailing.
+- Maps Claude Code tool_use blocks (Edit/Write/Bash/Read/Grep/WebSearch/TodoWrite/Agent)
+  to IdleCrews activities, real TodoWrite step progress, real model & token usage, and
+  clean ready/working/error transitions.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from idlecrews.adapters.base import AgentAdapter
+from idlecrews.privacy import PrivacyFilter
+from idlecrews.schema import CommPulse, CrewActivity, CrewMember, CrewZone
+
+# Ordered specifically so composite tool names match before generic substrings!
+_TOOL_ACTIVITY_RULES: Tuple[Tuple[str, CrewActivity], ...] = (
+    ("todowrite", "planning"),
+    ("taskcreate", "planning"),
+    ("taskupdate", "planning"),
+    ("tasklist", "planning"),
+    ("taskget", "planning"),
+    ("enterplanmode", "planning"),
+    ("exitplanmode", "planning"),
+    ("askuserquestion", "waiting"),
+    ("multiedit", "coding"),
+    ("notebookedit", "coding"),
+    ("edit", "coding"),
+    ("write", "coding"),
+    ("bash", "terminal"),
+    ("websearch", "web"),
+    ("webfetch", "web"),
+    ("read", "reading"),
+    ("glob", "reading"),
+    ("grep", "reading"),
+    ("ls", "reading"),
+    ("agent", "commanding"),
+    ("task", "commanding"),
+)
+
+
+def _stable_color(cid: str) -> int:
+    return hashlib.md5(cid.encode("utf-8")).digest()[0] % 6
+
+
+import re
+
+_ISO_FRAC_RE = re.compile(r"(\.\d+)([+-]\d\d:\d\d)?$")
+
+
+def _parse_iso(ts: object) -> Optional[float]:
+    if not isinstance(ts, str) or not ts:
+        return None
+    s = ts.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    # Normalize variable fractional seconds (1..9 digits) to 6 digits for Python 3.8-3.10 compatibility
+    m = _ISO_FRAC_RE.search(s)
+    if m:
+        frac = (m.group(1)[1:] + "000000")[:6]
+        s = s[: m.start()] + "." + frac + (m.group(2) or "")
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _default_claude_projects_dir() -> Path:
+    cfg_dir = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if cfg_dir:
+        return Path(cfg_dir).expanduser() / "projects"
+    return Path.home() / ".claude" / "projects"
+
+
+def _map_tool_activity(tool_name: str) -> CrewActivity:
+    low = tool_name.strip().lower()
+    if low.startswith("mcp__"):
+        if any(k in low for k in ("browser", "playwright", "puppeteer", "fetch", "search", "web")):
+            return "web"
+        if any(k in low for k in ("image", "canvas", "figma", "screenshot")):
+            return "visual_qa"
+        return "terminal"
+    for key, act in _TOOL_ACTIVITY_RULES:
+        if key == low or key in low:
+            return act
+    return "thinking"
+
+
+def _project_from_cwd(cwd: str, fallback_dir: str) -> str:
+    clean = str(cwd or "").strip().rstrip("/\\")
+    if clean:
+        base = os.path.basename(clean)
+        if base:
+            return base[:48]
+    fb = str(fallback_dir or "").strip()
+    if fb:
+        # Claude encodes project folder names like "-Users-alice-MyApp" or "D--Projects-MyApp"
+        parts = [p for p in fb.replace("\\", "/").split("-") if p]
+        if parts:
+            return parts[-1][:48]
+    return "Claude"
+
+
+@dataclass
+class _ClaudeTrack:
+    crew_id: str
+    raw_session_id: str
+    path: Path
+    is_subagent: bool = False
+    parent_crew_id: Optional[str] = None
+    offset: int = 0
+    last_mtime: float = 0.0
+    last_size: int = 0
+    project: str = "Claude"
+    title: str = ""
+    role: str = "captain"
+    activity: CrewActivity = "idle"
+    zone: CrewZone = "ready"
+    raw_detail: str = ""
+    tool: str = "claude"
+    model: str = ""
+    progress_pct: Optional[float] = None
+    progress_done: int = 0
+    progress_total: int = 0
+    turn_steps: int = 0
+    turn_started_at: float = 0.0
+    last_user_input_at: float = 0.0
+    last_tool_at: float = 0.0
+    updated_at: float = 0.0
+    context_tokens: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_cache_read_tokens: int = 0
+    tasks_done: int = 0
+    color_index: int = 0
+    pending_tool_ids: Dict[str, str] = field(default_factory=dict)
+    seen_msg_usage: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+
+
+class ClaudeCodeAdapter(AgentAdapter):
+    """Zero-config, read-only adapter for Claude Code JSONL transcripts."""
+
+    name = "claude_code"
+
+    def __init__(
+        self,
+        projects_dir: Optional[Path] = None,
+        privacy: Optional[PrivacyFilter] = None,
+        lookback_seconds: float = 3600.0,
+        idle_decay_seconds: float = 300.0,
+        subagent_retire_seconds: float = 25.0,
+        max_sessions: int = 10,
+        min_keep_ready: int = 2,
+    ) -> None:
+        self.projects_dir = projects_dir or _default_claude_projects_dir()
+        self.privacy = privacy or PrivacyFilter()
+        self.lookback_seconds = lookback_seconds
+        self.idle_decay_seconds = idle_decay_seconds
+        self.subagent_retire_seconds = subagent_retire_seconds
+        self.max_sessions = max_sessions
+        self.min_keep_ready = min_keep_ready
+        self._tracks: Dict[str, _ClaudeTrack] = {}
+        self._last_discover: float = 0.0
+        self._last_discover_empty: bool = True
+
+    def is_installed(self) -> bool:
+        return self.projects_dir.exists() or self.projects_dir.parent.exists()
+
+    def _discover_files(self, now: float) -> List[Tuple[Path, float, int, bool, Optional[str]]]:
+        if not self.projects_dir.exists():
+            return []
+        found: List[Tuple[Path, float, int, bool, Optional[str]]] = []
+        cutoff = now - self.lookback_seconds
+        try:
+            with os.scandir(self.projects_dir) as proj_it:
+                for p_ent in proj_it:
+                    if not p_ent.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        with os.scandir(p_ent.path) as ent_it:
+                            for ent in ent_it:
+                                if ent.is_file(follow_symlinks=False) and ent.name.endswith(".jsonl"):
+                                    try:
+                                        st = ent.stat(follow_symlinks=False)
+                                    except OSError:
+                                        continue
+                                    clamped_mt = min(st.st_mtime, now)
+                                    if clamped_mt >= cutoff:
+                                        found.append((Path(ent.path), clamped_mt, st.st_size, False, None))
+                                elif ent.is_dir(follow_symlinks=False):
+                                    sub_dir = os.path.join(ent.path, "subagents")
+                                    if os.path.isdir(sub_dir):
+                                        parent_sid = ent.name
+                                        try:
+                                            with os.scandir(sub_dir) as sub_it:
+                                                for s_ent in sub_it:
+                                                    if s_ent.is_file(follow_symlinks=False) and s_ent.name.endswith(".jsonl"):
+                                                        try:
+                                                            sst = s_ent.stat(follow_symlinks=False)
+                                                        except OSError:
+                                                            continue
+                                                        s_mt = min(sst.st_mtime, now)
+                                                        if s_mt >= now - 600.0:
+                                                            found.append((Path(s_ent.path), s_mt, sst.st_size, True, parent_sid))
+                                        except OSError:
+                                            continue
+                    except OSError:
+                        continue
+        except OSError:
+            return []
+        found.sort(key=lambda item: item[1], reverse=True)
+        return found[: self.max_sessions * 3]
+
+    def _consume_line(self, track: _ClaudeTrack, raw_line: str, now: float) -> None:
+        line = raw_line.strip()
+        if not line:
+            return
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(ev, dict):
+            return
+
+        ts = _parse_iso(ev.get("timestamp")) or track.last_mtime or now
+        if ts > now + 5.0:
+            ts = now
+
+        cwd = ev.get("cwd")
+        if isinstance(cwd, str) and cwd.strip():
+            track.project = _project_from_cwd(cwd, track.path.parent.name)
+
+        ev_type = str(ev.get("type") or "").strip().lower()
+        if ev_type == "summary":
+            summ = str(ev.get("summary") or "").strip()
+            if summ:
+                track.title = summ[:80]
+            return
+
+        if ev_type == "user":
+            msg = ev.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else ev.get("content")
+            if isinstance(content, list):
+                has_tool_res = False
+                has_user_text = False
+                had_err = False
+                for blk in content:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = str(blk.get("type") or "").lower()
+                    if btype == "tool_result":
+                        has_tool_res = True
+                        tid = str(blk.get("tool_use_id") or "")
+                        if tid:
+                            track.pending_tool_ids.pop(tid, None)
+                        if blk.get("is_error") is True:
+                            had_err = True
+                    elif btype == "text" and str(blk.get("text") or "").strip():
+                        has_user_text = True
+                if has_tool_res and not has_user_text:
+                    track.updated_at = max(track.updated_at, ts)
+                    if had_err:
+                        track.activity = "waiting"
+                        track.zone = "working"
+                        track.raw_detail = "Hit error · check chat"
+                    elif track.zone == "working":
+                        track.activity = "thinking"
+                        track.raw_detail = "Synthesizing result"
+                    return
+                if not has_user_text:
+                    return
+                text_snip = " ".join(
+                    str(b.get("text") or "").strip()
+                    for b in content
+                    if isinstance(b, dict) and str(b.get("type") or "").lower() == "text"
+                ).strip()
+            elif isinstance(content, str):
+                text_snip = content.strip()
+            else:
+                return
+
+            if not text_snip or ev.get("isMeta") is True:
+                return
+            if not track.title:
+                first_line = text_snip.splitlines()[0].strip()
+                if first_line and not first_line.startswith("<"):
+                    track.title = first_line[:64]
+            track.zone = "briefing" if (now - ts) < 2.2 else "working"
+            track.activity = "thinking"
+            track.raw_detail = "Thinking"
+            track.turn_started_at = ts
+            track.last_user_input_at = ts
+            track.updated_at = max(track.updated_at, ts)
+            track.turn_steps = 1
+            track.pending_tool_ids.clear()
+            return
+
+        if ev_type == "system":
+            sub = str(ev.get("subtype") or "").lower()
+            if sub == "turn_duration":
+                if track.zone != "ready":
+                    track.tasks_done += 1
+                track.pending_tool_ids.clear()
+                track.zone = "ready"
+                track.activity = "idle"
+                track.raw_detail = "Finished & ready at hub"
+                track.updated_at = max(track.updated_at, ts)
+            return
+
+        if ev_type == "assistant":
+            msg = ev.get("message")
+            if not isinstance(msg, dict):
+                return
+            model = msg.get("model")
+            if isinstance(model, str) and model.strip():
+                track.model = model.strip()[:64]
+            usage = msg.get("usage")
+            if isinstance(usage, dict):
+                inp = int(usage.get("input_tokens") or 0)
+                out = int(usage.get("output_tokens") or 0)
+                cread = int(usage.get("cache_read_input_tokens") or 0)
+                ccreate = int(usage.get("cache_creation_input_tokens") or 0)
+                ctx = inp + cread + ccreate
+                if ctx > 0:
+                    track.context_tokens = ctx
+                msg_id = str(msg.get("id") or "").strip()
+                if msg_id:
+                    prev_in, prev_out, prev_cr = track.seen_msg_usage.get(msg_id, (0, 0, 0))
+                    if inp > prev_in:
+                        track.total_input_tokens += (inp - prev_in)
+                    if out > prev_out:
+                        track.total_output_tokens += (out - prev_out)
+                    if cread > prev_cr:
+                        track.total_cache_read_tokens += (cread - prev_cr)
+                    track.seen_msg_usage[msg_id] = (max(prev_in, inp), max(prev_out, out), max(prev_cr, cread))
+                    if len(track.seen_msg_usage) > 128:
+                        track.seen_msg_usage.pop(next(iter(track.seen_msg_usage)))
+                else:
+                    if inp > 0:
+                        track.total_input_tokens += inp
+                    if out > 0:
+                        track.total_output_tokens += out
+                    if cread > 0:
+                        track.total_cache_read_tokens += cread
+
+            blocks = msg.get("content")
+            if not isinstance(blocks, list):
+                blocks = []
+            saw_tool = False
+            saw_text = False
+            saw_thinking = False
+            for blk in blocks:
+                if not isinstance(blk, dict):
+                    continue
+                btype = str(blk.get("type") or "").lower()
+                if btype == "tool_use":
+                    saw_tool = True
+                    tname = str(blk.get("name") or "tool")
+                    tid = str(blk.get("id") or "")
+                    if tid:
+                        track.pending_tool_ids[tid] = tname
+                    act = _map_tool_activity(tname)
+                    track.activity = act
+                    track.zone = "working"
+                    track.tool = tname[:48]
+                    track.turn_steps += 1
+                    track.last_tool_at = ts
+                    track.updated_at = max(track.updated_at, ts)
+                    tinput = blk.get("input")
+                    if tname.lower() == "todowrite" and isinstance(tinput, dict):
+                        todos = tinput.get("todos")
+                        if isinstance(todos, list) and todos:
+                            done_c = sum(
+                                1 for td in todos
+                                if isinstance(td, dict) and str(td.get("status") or "").lower() == "completed"
+                            )
+                            track.progress_done = done_c
+                            track.progress_total = len(todos)
+                            track.progress_pct = max(0.0, min(1.0, done_c / max(1, len(todos))))
+                            track.raw_detail = f"Updating plan ({done_c}/{len(todos)})"
+                        else:
+                            track.raw_detail = "Planning steps"
+                    elif act == "waiting":
+                        track.raw_detail = "Waiting for your choice"
+                    else:
+                        track.raw_detail = f"Running {tname}"
+                elif btype == "thinking":
+                    saw_thinking = True
+                elif btype == "text" and str(blk.get("text") or "").strip():
+                    saw_text = True
+
+            stop_reason = str(msg.get("stop_reason") or "").lower()
+            track.updated_at = max(track.updated_at, ts)
+            if saw_tool:
+                return
+            if saw_text and stop_reason in ("end_turn", "stop_sequence") and not track.pending_tool_ids:
+                if track.zone != "ready":
+                    track.tasks_done += 1
+                track.zone = "ready"
+                track.activity = "idle"
+                track.raw_detail = "Finished & ready at hub"
+            elif saw_thinking or saw_text:
+                if track.zone != "ready":
+                    track.zone = "working"
+                    track.activity = "thinking"
+                    track.raw_detail = "Thinking"
+
+    def _read_incremental(self, track: _ClaudeTrack, size: int, mtime: float, now: float) -> None:
+        if size < track.offset:
+            track.offset = 0
+        if size == track.offset and mtime <= track.last_mtime:
+            return
+        track.last_mtime = mtime
+        track.last_size = size
+        valid = b""
+        try:
+            with track.path.open("rb") as fh:
+                if track.offset == 0 and size > 262_144:
+                    # On cold boot of huge transcripts, tail the latest 256 KB cleanly
+                    fh.seek(size - 262_144)
+                    fh.readline()
+                else:
+                    fh.seek(track.offset)
+                for _ in range(4):
+                    chunk = fh.read(524_288)
+                    if not chunk:
+                        break
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl == -1:
+                        if len(chunk) >= 524_288:
+                            # Single JSONL line >512 KB (e.g. base64 screenshot): skip past next newline & keep reading!
+                            skipped = False
+                            while True:
+                                more = fh.read(131_072)
+                                if not more:
+                                    break
+                                nl = more.find(b"\n")
+                                if nl != -1:
+                                    next_off = fh.tell() - (len(more) - nl - 1)
+                                    track.offset = next_off
+                                    fh.seek(next_off)
+                                    skipped = True
+                                    break
+                            if skipped:
+                                continue
+                        break
+                    valid += chunk[: last_nl + 1]
+                    next_off = fh.tell() - (len(chunk) - (last_nl + 1))
+                    track.offset = next_off
+                    if len(chunk) < 524_288:
+                        break
+                    fh.seek(next_off)
+        except OSError:
+            return
+        if not valid:
+            return
+        for raw_line in valid.decode("utf-8", errors="replace").splitlines():
+            self._consume_line(track, raw_line, now)
+
+    def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
+        now = now if now is not None else time.time()
+        discover_gap = 2.0 if (self._last_discover_empty and not self._tracks) else 0.9
+        if (now - self._last_discover) >= discover_gap or (now - self._last_discover) < -5.0:
+            self._last_discover = now
+            files = self._discover_files(now)
+            self._last_discover_empty = not files
+            seen_ids = set()
+            for fpath, mtime, size, is_sub, parent_sid in files:
+                raw_sid = fpath.stem
+                sub_key = raw_sid[6:] if (is_sub and raw_sid.startswith("agent-")) else raw_sid
+                cid = f"claude-sub-{sub_key[:24]}" if is_sub else f"claude-{raw_sid[:36]}"
+                seen_ids.add(cid)
+                tr = self._tracks.get(cid)
+                if tr is None:
+                    proj_dir_name = fpath.parent.parent.parent.name if is_sub else fpath.parent.name
+                    tr = _ClaudeTrack(
+                        crew_id=cid,
+                        raw_session_id=raw_sid,
+                        path=fpath,
+                        is_subagent=is_sub,
+                        parent_crew_id=f"claude-{parent_sid[:36]}" if (is_sub and parent_sid) else None,
+                        project=_project_from_cwd("", proj_dir_name),
+                        role="subagent" if is_sub else "captain",
+                        color_index=_stable_color(cid),
+                        updated_at=mtime,
+                        turn_started_at=mtime,
+                    )
+                    self._tracks[cid] = tr
+                self._read_incremental(tr, size, mtime, now)
+            # Prune tracks whose files vanished or aged out
+            for cid in list(self._tracks.keys()):
+                if cid not in seen_ids and (now - self._tracks[cid].updated_at) > self.lookback_seconds:
+                    del self._tracks[cid]
+        else:
+            # Fast stat check on already-tracked active files
+            for tr in list(self._tracks.values()):
+                try:
+                    st = tr.path.stat()
+                except OSError:
+                    continue
+                mt = min(st.st_mtime, now)
+                if st.st_size != tr.last_size or mt > tr.last_mtime:
+                    self._read_incremental(tr, st.st_size, mt, now)
+
+        crews: List[CrewMember] = []
+        active_caps = set()
+        for tr in self._tracks.values():
+            if not tr.is_subagent:
+                active_caps.add(tr.crew_id)
+
+        for tr in sorted(self._tracks.values(), key=lambda x: x.updated_at, reverse=True):
+            age = max(0.0, now - tr.updated_at)
+            zone = tr.zone
+            activity = tr.activity
+            raw_detail = tr.raw_detail
+            if zone == "briefing" and (now - tr.last_user_input_at) >= 2.2:
+                zone = "working"
+            if zone == "working" and age > self.idle_decay_seconds:
+                zone = "ready"
+                activity = "idle"
+                raw_detail = "Finished & ready at hub"
+                tr.tasks_done += 1
+                tr.zone = "ready"
+                tr.activity = "idle"
+            if tr.is_subagent and zone == "ready" and age > self.subagent_retire_seconds:
+                continue
+            if tr.is_subagent and tr.parent_crew_id and tr.parent_crew_id not in active_caps:
+                continue
+
+            raw_name = tr.title or f"Claude · {tr.project}"
+            safe_proj = self.privacy.sanitize_project(tr.project)
+            safe_name = self.privacy.sanitize_session_name(
+                session_id=tr.crew_id,
+                raw_title=raw_name,
+                project=tr.project,
+                is_subagent=tr.is_subagent,
+                role=tr.role,
+                expanded=False,
+            )
+            safe_full = self.privacy.sanitize_session_name(
+                session_id=tr.crew_id,
+                raw_title=raw_name,
+                project=tr.project,
+                is_subagent=tr.is_subagent,
+                role=tr.role,
+                expanded=True,
+            )
+            safe_detail = self.privacy.sanitize_detail(activity, raw_detail)
+            crews.append(
+                CrewMember(
+                    id=tr.crew_id,
+                    source=self.name,
+                    name=safe_name,
+                    full_name=safe_full,
+                    project=safe_proj,
+                    role=tr.role,
+                    parent_id=tr.parent_crew_id if tr.is_subagent else None,
+                    activity=activity,
+                    zone=zone,
+                    detail=safe_detail,
+                    tool=tr.tool,
+                    color_index=tr.color_index,
+                    is_subagent=tr.is_subagent,
+                    progress_pct=tr.progress_pct,
+                    progress_done=tr.progress_done,
+                    progress_total=tr.progress_total,
+                    turn_steps=tr.turn_steps,
+                    turn_started_at=tr.turn_started_at,
+                    last_user_input_at=tr.last_user_input_at,
+                    context_tokens=tr.context_tokens,
+                    total_input_tokens=tr.total_input_tokens,
+                    total_output_tokens=tr.total_output_tokens,
+                    total_cache_read_tokens=tr.total_cache_read_tokens,
+                    model=tr.model,
+                    tasks_done=tr.tasks_done,
+                    updated_at=tr.updated_at,
+                )
+            )
+
+        # Keep working captains + up to min_keep_ready finished captains
+        working_caps = [c for c in crews if not c.is_subagent and c.zone != "ready"]
+        ready_caps = [c for c in crews if not c.is_subagent and c.zone == "ready"]
+        keep_ids = {c.id for c in working_caps[: self.max_sessions]}
+        keep_ids.update(c.id for c in ready_caps[: max(self.min_keep_ready, self.max_sessions - len(keep_ids))])
+        filtered = [c for c in crews if (c.id in keep_ids) or (c.is_subagent and c.parent_id in keep_ids)]
+        return filtered, []

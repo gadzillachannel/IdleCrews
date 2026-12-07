@@ -1,0 +1,98 @@
+{
+  "_comment": "Recommended: run `python examples/claude_code_hook.py --install` (Windows) or `python3 examples/claude_code_hook.py --install` (macOS/Linux) for automatic safe fail-open installation. IdleCrews also auto-detects Claude Code with ZERO hooks via ~/.claude/projects/.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; runpy.run_path(p,run_name='__main__') if os.path.isfile(p) else None\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

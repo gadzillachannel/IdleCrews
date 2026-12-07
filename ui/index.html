@@ -1,0 +1,2291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IdleCrews · Living 3D Agent Studio</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: rgba(15, 23, 42, 0.88);
+      --surface: #0f172a;
+      --surface-alt: #172235;
+      --btn-bg: rgba(30, 41, 59, 0.9);
+      --border: rgba(148, 163, 184, 0.22);
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+    }
+    :root.light-theme,
+    body.light-theme {
+      --bg: #edf2f7;
+      --card: rgba(255, 255, 255, 0.94);
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --btn-bg: rgba(241, 245, 249, 0.96);
+      --border: rgba(100, 116, 139, 0.26);
+      --fg: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --green: #059669;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Sukhumvit Set", "Leelawadee UI", "Hiragino Sans", "Yu Gothic UI", "PingFang SC", "Microsoft YaHei UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans Thai", "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK KR", Roboto, sans-serif;
+      line-height: 1.35;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    :lang(ja) { font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo UI", "Noto Sans CJK JP", "Segoe UI", system-ui, sans-serif; }
+    :lang(zh), :lang(zh-CN) { font-family: "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Segoe UI", system-ui, sans-serif; }
+    :lang(ko) { font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Segoe UI", system-ui, sans-serif; }
+    :lang(th) { font-family: "Sukhumvit Set", "Leelawadee UI", "Sarabun", "Noto Sans Thai", "Tahoma", "Segoe UI", system-ui, sans-serif; }
+    html.overlay-mode,
+    body.overlay-mode {
+      background: transparent;
+    }
+    html.obs-mode,
+    body.obs-mode {
+      background: transparent !important;
+    }
+    html.chroma-key,
+    body.chroma-key {
+      background: #010203;
+    }
+    .app {
+      position: relative; width: 100%; height: 100%; display: flex; flex-direction: column;
+    }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px;
+      padding: 7px 10px; background: var(--card); border-bottom: 1px solid var(--border);
+      font-size: 11.5px; z-index: 10;
+    }
+    html.overlay-mode .topbar,
+    body.overlay-mode .topbar,
+    html.obs-mode .topbar,
+    body.obs-mode .topbar { display: none !important; }
+    html.obs-mode .overlay-dock,
+    body.obs-mode .overlay-dock,
+    html.obs-mode .overlay-pill,
+    body.obs-mode .overlay-pill,
+    html.obs-mode .resize-grip,
+    body.obs-mode .resize-grip,
+    html.obs-mode .demo-bar,
+    body.obs-mode .demo-bar,
+    html.obs-mode .hint,
+    body.obs-mode .hint,
+    html.obs-mode .empty-stage-card,
+    body.obs-mode .empty-stage-card,
+    html.obs-mode .toast,
+    body.obs-mode .toast,
+    html.obs-mode .quick-menu,
+    body.obs-mode .quick-menu,
+    html.obs-mode .consent-backdrop,
+    body.obs-mode .consent-backdrop,
+    html.obs-mode .telemetry-drawer,
+    body.obs-mode .telemetry-drawer,
+    html.obs-mode .rename-backdrop,
+    body.obs-mode .rename-backdrop,
+    html.obs-mode .overlay-micro-hint,
+    body.obs-mode .overlay-micro-hint { display: none !important; }
+    .group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .brand { font-weight: 700; letter-spacing: 0.2px; display: inline-flex; align-items: center; gap: 6px; margin-right: 2px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    button, select {
+      background: var(--btn-bg); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 7px; padding: 3.5px 7px; font-size: 11px; line-height: 1.32;
+      font-family: inherit; cursor: pointer; transition: border-color 0.15s;
+    }
+    .topbar button, .topbar select { padding: 3px 6.5px; font-size: 11px; white-space: nowrap; }
+    @media (max-width: 1260px) { .topbar-priv-lbl { display: none; } }
+    @media (max-width: 760px) {
+      .topbar { padding: 5px 7px; gap: 4px; }
+      .topbar button, .topbar select { padding: 2.5px 5.5px; font-size: 10.5px; }
+      #btnOrbit, #btnDim, #btnRename, #btnOutfitTop, #btnShuffleTop { display: none; }
+    }
+    @media (max-width: 520px) {
+      .topbar .brand { font-size: 11px; }
+      #selThemeTop { max-width: 106px; }
+      #selLangTop { max-width: 82px; }
+      .overlay-pill { right: 8px; max-width: calc(100% - 16px); font-size: 9.5px; padding: 2px 7px; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .demo-bar { left: 6px; right: 6px; bottom: 6px; gap: 3px; justify-content: center; }
+      .demo-bar button { padding: 2.5px 5.5px; font-size: 9.5px; }
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    select option { background: var(--surface); color: var(--fg); }
+    button.active { background: var(--accent); color: #ffffff; border-color: var(--accent); font-weight: 600; }
+    body:not(.light-theme) button.active { color: #0b1120; }
+    .drawer-style { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; }
+    .drawer-style-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--muted); }
+    .drawer-style-acts { display: flex; align-items: center; gap: 4px; }
+    .drawer-style button { font-size: 10.5px; padding: 3px 6px; }
+    .theme-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .theme-pill { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 5px; font-size: 10.5px; line-height: 1.38; }
+    button[data-priv="full"].active,
+    .qm-priv-btn[data-priv="full"].active {
+      background: #f59e0b; border-color: #d97706; color: #0f172a; font-weight: 700;
+    }
+    body.light-theme button[data-priv="full"].active,
+    body.light-theme .qm-priv-btn[data-priv="full"].active {
+      background: #d97706; border-color: #b45309; color: #ffffff;
+    }
+    .stage-wrap { position: relative; flex: 1; width: 100%; height: 100%; overflow: hidden; }
+    canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+
+    /* Chroma-key safety: disable translucent dark box-shadows so Win32 LWA_COLORKEY never renders black fringes on Light desktops! */
+    body.chroma-key .quick-menu,
+    body.chroma-key .empty-stage-card,
+    body.chroma-key .consent-card,
+    body.chroma-key .rename-card,
+    body.chroma-key .telemetry-drawer {
+      box-shadow: none !important;
+    }
+
+    .overlay-pill {
+      position: absolute; top: 8px; right: 10px;
+      display: flex; align-items: center; gap: 6px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 999px;
+      padding: 3px 9px; font-size: 11px; font-family: ui-monospace, monospace;
+      color: var(--muted); cursor: pointer; z-index: 15;
+    }
+    .overlay-pill:hover { border-color: var(--accent); color: var(--fg); }
+    body.overlay-mode .overlay-pill {
+      font-size: 9.5px; padding: 2px 7px; top: 8px; right: 10px;
+      opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
+    }
+    body.overlay-mode:hover:not(.click-through) .overlay-pill,
+    body.overlay-mode.overlay-hovered:not(.click-through) .overlay-pill,
+    body.overlay-mode.dragging-ui:not(.click-through) .overlay-pill,
+    body.overlay-mode.drawer-open:not(.click-through) .overlay-pill {
+      opacity: 0.92; pointer-events: auto;
+    }
+    .badge-zero { color: var(--green); font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Sukhumvit Set", "Leelawadee UI", "Hiragino Sans", "Yu Gothic UI", "PingFang SC", "Microsoft YaHei UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans Thai", sans-serif; }
+
+    .overlay-dock {
+      position: absolute; top: 8px; left: 10px; display: none; align-items: center; gap: 4px; z-index: 16;
+      opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
+    }
+    body.overlay-mode .overlay-dock { display: flex; }
+    body.overlay-mode:hover:not(.click-through) .overlay-dock,
+    body.overlay-mode.overlay-hovered:not(.click-through) .overlay-dock,
+    body.overlay-mode.dragging-ui:not(.click-through) .overlay-dock,
+    body.overlay-mode.menu-open:not(.click-through) .overlay-dock {
+      opacity: 0.95; pointer-events: auto;
+    }
+    .drag-handle {
+      background: var(--card); border: 1px solid var(--border); border-radius: 999px;
+      padding: 2px 8px; font-size: 9.5px; color: var(--muted); cursor: move; opacity: 0.85;
+    }
+    .drag-handle:hover { border-color: var(--accent); color: var(--fg); opacity: 1; }
+    .mini-btn {
+      background: var(--card); border: 1px solid var(--border); border-radius: 999px;
+      padding: 2px 7px; font-size: 9.5px; color: var(--muted); cursor: pointer; opacity: 0.85;
+    }
+    .mini-btn.on { border-color: var(--accent); color: var(--accent); opacity: 1; }
+    @media (max-width: 440px) {
+      body.overlay-mode .overlay-dock { gap: 3px; }
+      body.overlay-mode .drag-handle, body.overlay-mode .mini-btn { padding: 2px 5px; font-size: 9px; }
+      body.overlay-mode .overlay-pill { padding: 2px 5px; font-size: 8.8px; gap: 3px; }
+      body.overlay-mode #pillMetrics { display: none; }
+    }
+
+    .resize-grip {
+      position: absolute; right: 6px; bottom: 6px; display: none;
+      width: 22px; height: 22px; align-items: center; justify-content: center;
+      border-radius: 6px; background: var(--card); border: 1px solid var(--border);
+      color: var(--muted); font-size: 11px; cursor: nwse-resize; z-index: 16;
+      opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
+    }
+    body.overlay-mode .resize-grip { display: flex; }
+    body.overlay-mode:hover:not(.click-through) .resize-grip,
+    body.overlay-mode.overlay-hovered:not(.click-through) .resize-grip,
+    body.overlay-mode.dragging-ui:not(.click-through) .resize-grip {
+      opacity: 0.92; pointer-events: auto; border-color: var(--accent); color: var(--fg);
+    }
+
+    /* Tight disk-hugging overlay controls: zero giant empty border box! */
+    body.overlay-mode .stage-wrap {
+      border-radius: 14px;
+    }
+
+    /* When Click-Through is ON, completely hide ALL outer controls & modals (nothing is clickable anyway!) */
+    body.overlay-mode.click-through .overlay-pill,
+    body.overlay-mode.click-through .overlay-dock,
+    body.overlay-mode.click-through .resize-grip,
+    body.overlay-mode.click-through .quick-menu,
+    body.overlay-mode.click-through .consent-backdrop,
+    body.overlay-mode.click-through .rename-backdrop,
+    body.overlay-mode.click-through .overlay-micro-hint {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+
+    /* Multi-Toggle In-Overlay Quick Settings Menu (opaque surface for crisp Win32 chroma-key clicks!) */
+    .quick-menu {
+      position: absolute; top: 38px; left: 10px;
+      width: min(306px, calc(100% - 20px)); max-height: calc(100% - 50px);
+      overflow-y: auto; background: var(--surface); border: 1px solid rgba(56, 189, 248, 0.34);
+      border-radius: 12px; padding: 10px 11px; font-size: 11px; z-index: 22;
+      display: none; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+      scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.35) transparent;
+    }
+    .quick-menu::-webkit-scrollbar, .telemetry-drawer::-webkit-scrollbar { width: 6px; }
+    .quick-menu::-webkit-scrollbar-track, .telemetry-drawer::-webkit-scrollbar-track { background: transparent; }
+    .quick-menu::-webkit-scrollbar-thumb, .telemetry-drawer::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35); border-radius: 999px;
+    }
+    .quick-menu.open { display: block; }
+    .qm-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid rgba(148,163,184,0.16);
+      font-weight: 700; font-size: 12px;
+    }
+    .qm-hdr-l { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .qm-hdr-r { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .qm-lang-mini {
+      padding: 2px 5px; font-size: 10px; line-height: 1.3; max-width: 96px;
+      border-radius: 6px; background: var(--btn-bg); border: 1px solid rgba(148,163,184,0.28); color: var(--fg);
+    }
+    .qm-pin-tag {
+      width: 100%; margin-bottom: 6px; text-align: center; white-space: nowrap;
+      font-size: 10.5px; font-weight: 600; color: #fbbf24; background: rgba(251, 191, 36, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.42); border-radius: 7px; padding: 3.5px 8px;
+      cursor: pointer; display: none;
+    }
+    body.light-theme .qm-pin-tag {
+      color: #92400e; background: rgba(245, 158, 11, 0.16); border-color: rgba(180, 83, 9, 0.45);
+    }
+    .qm-pin-tag.show { display: block; }
+    .qm-sec {
+      background: var(--surface-alt); border: 1px solid var(--border);
+      border-radius: 9px; padding: 7px 8px; margin-bottom: 7px;
+    }
+    .qm-sec-title {
+      font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.45px;
+      color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .qm-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 3.5px 2px; cursor: pointer; border-radius: 6px; transition: background 0.12s;
+    }
+    .qm-row:hover { background: rgba(56, 189, 248, 0.08); }
+    .qm-row + .qm-row { border-top: 1px solid rgba(148, 163, 184, 0.08); }
+    .qm-lbl { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .qm-lbl-main { font-size: 11px; color: var(--fg); font-weight: 500; }
+    .qm-lbl-sub { font-size: 10.5px; line-height: 1.35; color: var(--muted); }
+    .qm-sw {
+      position: relative; width: 32px; height: 17px; flex: 0 0 32px;
+      border-radius: 999px; background: #334155; border: 1px solid rgba(148,163,184,0.28);
+      transition: background 0.16s, border-color 0.16s;
+    }
+    .qm-sw::after {
+      content: ""; position: absolute; top: 1.5px; left: 2px; width: 12px; height: 12px;
+      border-radius: 50%; background: #e2e8f0; transition: transform 0.16s ease;
+    }
+    .qm-row.on .qm-sw { background: #0284c7; border-color: #38bdf8; }
+    .qm-row.on .qm-sw::after { transform: translateX(14px); background: #ffffff; }
+    .qm-seg { display: grid; gap: 4px; }
+    .qm-seg-4 { grid-template-columns: 1.45fr 1fr 1fr 1fr; }
+    .qm-seg-3 { grid-template-columns: repeat(3, 1fr); }
+    .qm-seg-2 { grid-template-columns: repeat(2, 1fr); }
+    .qm-seg button, .qm-act-btn {
+      font-size: 10.2px; line-height: 1.38; padding: 4px 3px; border-radius: 7px; text-align: center;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      background: var(--btn-bg); border: 1px solid var(--border); color: var(--fg);
+    }
+    .qm-seg button.active { background: var(--accent); color: #ffffff; border-color: var(--accent); font-weight: 700; }
+    body:not(.light-theme) .qm-seg button.active { color: #0b1120; }
+    .qm-act-row { display: flex; gap: 5px; margin-top: 5px; }
+    .qm-act-btn { flex: 1; cursor: pointer; }
+    .qm-act-btn:hover { border-color: var(--accent); }
+    .qm-act-btn.danger {
+      color: #f87171; border-color: rgba(248, 113, 113, 0.36);
+    }
+    body.light-theme .qm-act-btn.danger {
+      color: #dc2626; border-color: rgba(220, 38, 38, 0.38);
+    }
+    .qm-act-btn.danger:hover {
+      border-color: #ef4444; background: rgba(239, 68, 68, 0.12);
+    }
+    .qm-demo-acts { display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.14); }
+    .qm-demo-acts.show { display: block; }
+    .qm-demo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+    .qm-demo-grid button {
+      font-size: 9.8px; line-height: 1.38; padding: 3.5px 4px; border-radius: 6px; text-align: center;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      background: var(--btn-bg); border: 1px solid var(--border); color: var(--fg);
+    }
+    .qm-demo-grid button.qm-demo-wide { grid-column: span 2; }
+    .qm-demo-grid button:hover { border-color: var(--accent); }
+    .qm-sticky-foot {
+      position: sticky; bottom: -10px;
+      margin: 6px -11px -10px -11px; padding: 6px 11px 8px 11px;
+      background: var(--surface); border-top: 1px solid var(--border);
+      z-index: 3;
+    }
+    .qm-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 4px; font-size: 9.5px; color: var(--muted);
+    }
+    .qm-desktop-only.hidden, .qm-row.hidden, .qm-act-btn.hidden { display: none; }
+
+    .toast {
+      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+      max-width: calc(100% - 16px); white-space: normal; text-align: center; line-height: 1.35;
+      background: var(--surface); border: 1px solid var(--accent); color: var(--fg);
+      border-radius: 10px; padding: 5px 12px; font-size: 10.5px; pointer-events: none;
+      opacity: 0; transition: opacity 0.2s; z-index: 25;
+    }
+    .toast.show { opacity: 1; }
+
+    /* Empty-State Onboarding Card when 0 live AI sessions are active */
+    .empty-stage-card {
+      position: absolute; left: 50%; top: 52%; transform: translate(-50%, -50%);
+      width: min(356px, calc(100% - 24px)); max-height: calc(100% - 36px); overflow-y: auto;
+      padding: 13px 15px;
+      background: var(--surface); border: 1px solid rgba(56, 189, 248, 0.36);
+      border-radius: 14px; text-align: center; z-index: 14;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      display: none; flex-direction: column; align-items: center; gap: 7px;
+      scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.35) transparent;
+    }
+    .empty-stage-card.show { display: flex; }
+    .empty-dismiss {
+      position: absolute; top: 6px; right: 7px; padding: 1px 6px; font-size: 10px;
+      border-radius: 6px; background: transparent; border-color: transparent; color: var(--muted);
+    }
+    .empty-dismiss:hover { color: var(--fg); border-color: var(--border); }
+    body.overlay-mode.click-through .empty-stage-card { display: none !important; }
+    body.overlay-mode .empty-stage-card {
+      width: min(306px, calc(100% - 20px)); padding: 10px 12px; gap: 5px;
+    }
+    .empty-lang-row {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 3px;
+      margin-top: 1px; padding-right: 18px;
+    }
+    .empty-lang-btn {
+      padding: 1.5px 6px; font-size: 9.5px; border-radius: 999px;
+      background: var(--surface-alt); border: 1px solid var(--border); color: var(--muted);
+    }
+    .empty-lang-btn.active {
+      background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 700;
+    }
+    body:not(.light-theme) .empty-lang-btn.active { color: #0b1120; }
+    .empty-title { font-weight: 700; font-size: 12.5px; color: var(--fg); }
+    .empty-desc { font-size: 11px; color: var(--muted); line-height: 1.42; }
+    .empty-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    .empty-btn {
+      padding: 5.5px 13px; font-size: 11px; font-weight: 700; border-radius: 999px;
+      background: var(--accent); color: #ffffff; border: 1px solid var(--accent); cursor: pointer;
+    }
+    body:not(.light-theme) .empty-btn { color: #0b1120; }
+    .empty-btn:hover { filter: brightness(1.08); }
+    .empty-btn-sec {
+      padding: 5px 11px; font-size: 10.5px; font-weight: 600; border-radius: 999px;
+      background: var(--btn-bg); color: var(--fg); border: 1px solid var(--border); cursor: pointer;
+    }
+    .empty-btn-sec:hover { border-color: var(--accent); }
+    .empty-tools { font-size: 9.5px; color: var(--muted); opacity: 0.85; line-height: 1.32; }
+    body.overlay-mode .empty-tools { font-size: 9px; opacity: 0.82; }
+    .empty-connect-panel {
+      display: none; width: 100%; text-align: left; margin-top: 3px; padding: 8px 9px;
+      background: var(--surface-alt); border: 1px solid var(--border); border-radius: 9px;
+      font-size: 10px; line-height: 1.42; color: var(--muted);
+      flex-direction: column; gap: 6px;
+    }
+    .empty-connect-panel.open { display: flex; }
+    .empty-det-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .empty-det-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 6px; border-radius: 999px; font-size: 9.5px;
+      background: var(--btn-bg); border: 1px solid var(--border); color: var(--fg);
+    }
+    .empty-det-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+    .empty-det-chip.on .empty-det-dot { background: var(--green); }
+    .empty-code {
+      display: block; width: 100%; padding: 4px 6px; border-radius: 6px;
+      background: var(--surface); border: 1px solid var(--border);
+      font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--fg);
+      cursor: pointer; user-select: text; -webkit-user-select: text;
+      word-break: break-all;
+    }
+    .empty-code:hover { border-color: var(--accent); }
+
+    /* Themed Inline Rename Modal (replaces native browser window.prompt) */
+    .rename-backdrop {
+      position: absolute; inset: 0; background: rgba(2, 6, 23, 0.65);
+      display: none; align-items: center; justify-content: center; padding: 14px; z-index: 32;
+    }
+    .rename-backdrop.open { display: flex; }
+    .rename-card {
+      width: 100%; max-width: 300px; background: var(--surface);
+      border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 8px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+    .rename-card h4 { margin: 0; font-size: 12.5px; color: var(--fg); }
+    .rename-sub { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rename-input {
+      width: 100%; padding: 6px 9px; border-radius: 7px; font-size: 12px; font-family: inherit;
+      background: var(--surface-alt); color: var(--fg); border: 1px solid var(--border);
+      outline: none; user-select: text; -webkit-user-select: text;
+    }
+    .rename-input:focus { border-color: var(--accent); }
+    .rename-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+    /* One-time dismissible micro control hint in desktop overlay */
+    .overlay-micro-hint {
+      position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+      max-width: calc(100% - 48px); padding: 3px 9px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      font-size: 9.5px; text-align: center; cursor: pointer; z-index: 13;
+      display: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .overlay-micro-hint.show { display: block; }
+    .overlay-micro-hint:hover { border-color: var(--accent); color: var(--fg); }
+
+    .consent-backdrop {
+      position: absolute; inset: 0; background: rgba(2, 6, 23, 0.72);
+      display: none; align-items: center; justify-content: center; padding: 14px; z-index: 30;
+    }
+    .consent-backdrop.open { display: flex; }
+    .consent-card {
+      width: 100%; max-width: 340px; max-height: 100%; overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px;
+      font-size: 11.5px; line-height: 1.45; box-shadow: 0 14px 36px rgba(0,0,0,0.45);
+    }
+    .consent-card h4 { margin: 0 0 6px 0; font-size: 12.5px; color: var(--fg); }
+    .consent-card ul { margin: 6px 0 10px 16px; padding: 0; color: var(--muted); }
+    .consent-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+    .demo-bar {
+      position: absolute; left: 10px; bottom: 10px; display: none; flex-wrap: wrap; gap: 5px; z-index: 12;
+    }
+    .demo-bar.show { display: flex; }
+    body.overlay-mode .demo-bar { display: none !important; }
+
+    .hint {
+      position: absolute; right: 12px; bottom: 10px; font-size: 11px; color: var(--muted);
+      pointer-events: none; z-index: 8;
+    }
+    @media (max-width: 1220px) { .demo-bar.show ~ .hint { display: none; } }
+    body.overlay-mode .hint { display: none; }
+
+    .telemetry-drawer {
+      position: absolute; top: 38px; right: 10px; width: min(320px, calc(100% - 20px)); max-height: calc(100% - 72px);
+      overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; font-size: 11.5px; z-index: 20; display: none;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.38);
+      scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.35) transparent;
+    }
+    .telemetry-drawer.open { display: block; }
+    .t-title { font-weight: 700; font-size: 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    .t-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+    .t-box { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; min-width: 0; overflow: hidden; }
+    .t-k { color: var(--muted); font-size: 10px; }
+    .t-v { font-family: ui-monospace, monospace; font-weight: 700; font-size: 11.5px; margin-top: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+    .t-v[data-i18n] { font-family: inherit; }
+    .t-v.ok { color: var(--green); }
+    .t-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    .t-table th, .t-table td { text-align: left; padding: 3px 4px; border-bottom: 1px solid rgba(148,163,184,0.12); }
+    .t-table td:nth-child(3), .t-table td:nth-child(4) { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .t-table th { color: var(--muted); font-weight: 600; }
+    .t-foot { margin-top: 8px; font-size: 10px; color: var(--muted); word-break: break-all; }
+
+    /* Final-cascade Thai vertical breathing overrides (zero vowel/tone clipping on macOS Sukhumvit Set & Linux Noto Sans Thai!) */
+    :lang(th) button, :lang(th) select { line-height: 1.48; }
+    :lang(th) .qm-seg button,
+    :lang(th) .qm-act-btn,
+    :lang(th) .qm-demo-grid button,
+    :lang(th) .theme-pill { line-height: 1.48; padding-top: 4.5px; padding-bottom: 4.5px; }
+  </style>
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(window.location.search);
+        var r = document.documentElement.classList;
+        if (qs.get("overlay") === "1") r.add("overlay-mode");
+        if (qs.get("chroma") === "1") r.add("chroma-key");
+        if (qs.get("obs") === "1" || qs.get("clean") === "1") r.add("obs-mode");
+        var th = (qs.get("theme") || "").toLowerCase();
+        if (th === "light") r.add("light-theme");
+        else if (!th && !r.contains("overlay-mode") && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          r.add("light-theme");
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="group">
+        <span class="brand"><span class="dot" id="connDot"></span>IdleCrews</span>
+        <button id="btnLive" class="active" data-i18n="top.live">Live</button>
+        <button id="btnDemo" data-i18n="top.demo">Demo</button>
+        <span style="opacity:.3">|</span>
+        <span class="topbar-priv-lbl" style="color:var(--muted)" data-i18n="top.privacy">Privacy:</span>
+        <button data-priv="safe" class="priv-btn active" data-i18n="top.priv_safe">🛡️ Safe</button>
+        <button data-priv="minimal" class="priv-btn" data-i18n="top.priv_minimal">🕶️ Minimal</button>
+        <button data-priv="full" class="priv-btn" data-i18n="top.priv_full">🔓 Full</button>
+      </div>
+      <div class="group">
+        <select id="selThemeTop" data-i18n-title="aria.theme" data-i18n-aria-label="aria.theme" title="Avatar Theme">
+          <option value="smart_mix" data-i18n="top.theme_smart_mix">✨ Smart Mix</option>
+          <option value="random_mix" data-i18n="top.theme_random_mix">🎲 All Mix</option>
+          <option value="explorer" data-i18n="top.theme_explorer">🧭 Explorer (A)</option>
+          <option value="critter" data-i18n="top.theme_critter">🐰 Critter (B)</option>
+          <option value="astro" data-i18n="top.theme_astro">🤖 Astro-Bot (C)</option>
+          <option value="classic" data-i18n="top.theme_classic">🍡 Classic</option>
+        </select>
+        <button id="btnOutfitTop" class="active">🎭 Topic</button>
+        <button id="btnShuffleTop" data-i18n-title="top.shuffle_title" title="Shuffle Wardrobe &amp; Accessories">🔀</button>
+        <select id="selLangTop" data-i18n-aria-label="aria.lang" title="Language / 言語 / 简体中文 / 한국어 / ไทย" aria-label="Language">
+          <option value="auto" data-i18n="qm.lang_auto">🌐 Auto</option>
+          <option value="en">🌐 English</option>
+          <option value="th">🌐 ไทย</option>
+          <option value="ja">🌐 日本語</option>
+          <option value="zh">🌐 简体中文</option>
+          <option value="ko">🌐 한국어</option>
+        </select>
+        <span style="opacity:.3">|</span>
+        <button id="btnBlankTop" style="display:none">🎯 Auto-Blank: OFF</button>
+        <button id="btnThemeTop" data-i18n-title="top.ui_theme_title" title="Switch UI Appearance">🌓 Auto</button>
+        <button id="btnOrbit" class="active">Auto-Orbit: ON</button>
+        <button id="btnDim" class="active">Auto-Dim: ON</button>
+        <button id="btnRename" data-i18n="top.rename">✏️ Rename</button>
+      </div>
+    </div>
+
+    <div class="stage-wrap">
+      <canvas id="stage"></canvas>
+
+      <!-- Frameless Overlay Controls: hug tightly around the circular 3D stage rim -->
+      <div class="overlay-dock" id="overlayDock">
+        <span id="dragHandle" class="drag-handle" data-i18n="dock.move" data-i18n-title="dock.move_title">⋮⋮ Move</span>
+        <button id="btnBlankMini" class="mini-btn" data-i18n-title="dock.auto_title">🎯 Auto</button>
+        <button id="btnMenuMini" class="mini-btn" data-i18n="dock.menu" data-i18n-title="dock.menu_title">⚙️ Menu</button>
+      </div>
+      <div id="resizeGrip" class="resize-grip" data-i18n-title="dock.resize_title">◢</div>
+      <div id="toast" class="toast"></div>
+
+      <!-- Empty-State Onboarding Card when 0 Live Sessions are active -->
+      <div id="emptyStageCard" class="empty-stage-card" role="status">
+        <button type="button" id="btnDismissEmpty" class="empty-dismiss" data-i18n-title="aria.close" data-i18n-aria-label="aria.close" title="Close">✕</button>
+        <div class="empty-lang-row" role="group" data-i18n-aria-label="aria.lang" aria-label="Language">
+          <button type="button" class="empty-lang-btn" data-empty-lang="en">EN</button>
+          <button type="button" class="empty-lang-btn" data-empty-lang="th">ไทย</button>
+          <button type="button" class="empty-lang-btn" data-empty-lang="ja">日本語</button>
+          <button type="button" class="empty-lang-btn" data-empty-lang="zh">中文</button>
+          <button type="button" class="empty-lang-btn" data-empty-lang="ko">한국어</button>
+        </div>
+        <div class="empty-title" data-i18n="empty.title">No active AI sessions yet</div>
+        <div class="empty-desc" data-i18n="empty.desc">Start a coding task or local GPU AI job to wake your crew — or preview immediately in Demo Mode.</div>
+        <div class="empty-acts">
+          <button type="button" id="btnEmptyTryDemo" class="empty-btn" data-i18n="empty.try_demo">▶ Try Demo Mode</button>
+          <button type="button" id="btnEmptyConnect" class="empty-btn-sec" data-i18n="empty.connect_btn">🔌 Connect AI Tool</button>
+        </div>
+        <div id="emptyConnectPanel" class="empty-connect-panel">
+          <div id="emptyDetectedList" class="empty-det-chips"></div>
+          <div data-i18n="empty.connect_auto">Auto-detected (0 setup): Antigravity · Claude Code · Codex CLI · Ollama · ComfyUI · SD Forge · LM Studio</div>
+          <div>
+            <div style="margin-bottom:2px" data-i18n="empty.connect_cursor">Cursor IDE (1 command):</div>
+            <code id="emptyCursorCmd" class="empty-code">python examples/cursor_hook.py --install</code>
+          </div>
+          <div>
+            <div style="margin-bottom:2px" data-i18n="empty.connect_obs">OBS Browser Source (Transparent 60 FPS):</div>
+            <code id="emptyObsUrl" class="empty-code">http://127.0.0.1:47821/?obs=1&amp;fps=60</code>
+          </div>
+          <button type="button" id="btnEmptyTestCrew" class="empty-btn-sec" style="width:100%" data-i18n="empty.test_crew">⚡ Send Test Crew</button>
+        </div>
+        <div class="empty-tools" data-i18n="empty.hint_tools">Antigravity · Claude Code · Codex · Cursor · Ollama · ComfyUI · SD Forge · LM Studio</div>
+      </div>
+
+      <!-- In-Overlay Multi-Toggle Quick Settings Menu (stays open across clicks & syncs live with mini-tray!) -->
+      <div id="quickMenu" class="quick-menu" role="dialog" data-i18n-aria-label="aria.quick_menu" aria-label="Quick Settings Menu">
+        <div class="qm-hdr">
+          <span class="qm-hdr-l">
+            <span data-i18n="qm.title">⚙️ Quick Menu</span>
+          </span>
+          <span class="qm-hdr-r">
+            <select id="selLangHeader" class="qm-lang-mini" data-i18n-aria-label="aria.lang" title="Language / 言語 / 简体中文 / 한국어 / ไทย" aria-label="Language">
+              <option value="auto" data-i18n="qm.lang_auto">🌐 Auto</option>
+              <option value="en">🌐 English</option>
+              <option value="th">🌐 ไทย</option>
+              <option value="ja">🌐 日本語</option>
+              <option value="zh">🌐 简体中文</option>
+              <option value="ko">🌐 한국어</option>
+            </select>
+            <button type="button" id="btnCloseMenu" data-i18n-title="aria.close" data-i18n-aria-label="aria.close" style="padding:2px 7px">✕</button>
+          </span>
+        </div>
+        <button type="button" id="qmUnpinTag" class="qm-pin-tag" data-i18n="qm.pinned_resume">📌 Pinned · Resume</button>
+
+        <div class="qm-sec">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_mode_priv">Mode &amp; Privacy</span></div>
+          <div class="qm-seg qm-seg-2" style="margin-bottom:5px">
+            <button type="button" class="qm-mode-btn active" data-mode="live" data-i18n="qm.mode_live">🟢 Live (AI + GPU)</button>
+            <button type="button" class="qm-mode-btn" data-mode="demo" data-i18n="qm.mode_demo">🐠 Demo Mode</button>
+          </div>
+          <div class="qm-seg qm-seg-3">
+            <button type="button" class="qm-priv-btn active" data-priv="safe" data-i18n="top.priv_safe">🛡️ Safe</button>
+            <button type="button" class="qm-priv-btn" data-priv="minimal" data-i18n="top.priv_minimal">🕶️ Minimal</button>
+            <button type="button" class="qm-priv-btn" data-priv="full" data-i18n="top.priv_full">🔓 Full</button>
+          </div>
+          <div id="qmDemoActs" class="qm-demo-acts">
+            <div class="qm-sec-title" style="margin-bottom:4px"><span data-i18n="qm.sec_demo_acts">🎬 Play Demo Actions</span></div>
+            <div class="qm-demo-grid">
+              <button type="button" data-demo="huddle" data-i18n="demo.huddle">🤝 Team Huddle</button>
+              <button type="button" data-demo="local_ai" data-i18n="demo.local_ai">⚡ Local AI</button>
+              <button type="button" data-demo="web" data-i18n="demo.web">🌐 Web Search</button>
+              <button type="button" data-demo="sub_report" data-i18n="demo.sub_report">📦 Sub Report</button>
+              <button type="button" data-demo="ask_archive" data-i18n="demo.ask_archive">🕰️ Archive Ghost</button>
+              <button type="button" data-demo="spawn_subagent" data-i18n="demo.spawn_subagent">+Subagent</button>
+              <button type="button" class="qm-demo-wide" data-demo="done" data-i18n="demo.done">✅ Finish to HUB</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="qm-sec">
+          <div class="qm-sec-title">
+            <span data-i18n="qm.sec_avatar">🎨 Avatar Theme &amp; Outfits</span>
+            <span style="display:inline-flex;gap:4px">
+              <button type="button" id="btnOutfitMenu" class="active" style="font-size:9.5px;padding:2px 6px">🎭 Topic</button>
+              <button type="button" id="btnShuffleMenu" style="font-size:9.5px;padding:2px 6px" data-i18n-title="top.shuffle_title" title="Shuffle">🔀</button>
+            </span>
+          </div>
+          <div class="theme-pills" id="themePillsMenu">
+            <button type="button" class="theme-pill active" data-theme="smart_mix" data-i18n="theme.smart_mix">✨ Smart</button>
+            <button type="button" class="theme-pill" data-theme="random_mix" data-i18n="theme.random_mix">🎲 All Mix</button>
+            <button type="button" class="theme-pill" data-theme="explorer" data-i18n="theme.explorer">🧭 Explorer</button>
+            <button type="button" class="theme-pill" data-theme="critter" data-i18n="theme.critter">🐰 Critter</button>
+            <button type="button" class="theme-pill" data-theme="astro" data-i18n="theme.astro">🤖 Astro</button>
+            <button type="button" class="theme-pill" data-theme="classic" data-i18n="theme.classic">🍡 Classic</button>
+          </div>
+        </div>
+
+        <div class="qm-sec">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_theme">🌓 Appearance</span></div>
+          <div class="qm-seg qm-seg-3" id="uiThemePillsMenu">
+            <button type="button" class="qm-uitheme-btn active" data-uitheme="auto" data-i18n="qm.theme_auto">Auto</button>
+            <button type="button" class="qm-uitheme-btn" data-uitheme="dark" data-i18n="qm.theme_dark">🌙 Dark</button>
+            <button type="button" class="qm-uitheme-btn" data-uitheme="light" data-i18n="qm.theme_light">☀️ Light</button>
+          </div>
+        </div>
+
+        <div class="qm-sec">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_lang">🌐 Language / 言語 / 中文 / 한국어 / ไทย</span></div>
+          <div class="qm-seg qm-seg-3" id="langPillsMenu">
+            <button type="button" class="qm-lang-btn active" data-lang="auto" data-i18n="qm.lang_auto">🌐 Auto</button>
+            <button type="button" class="qm-lang-btn" data-lang="en">English</button>
+            <button type="button" class="qm-lang-btn" data-lang="th">ไทย</button>
+            <button type="button" class="qm-lang-btn" data-lang="ja">日本語</button>
+            <button type="button" class="qm-lang-btn" data-lang="zh">简体中文</button>
+            <button type="button" class="qm-lang-btn" data-lang="ko">한국어</button>
+          </div>
+        </div>
+
+        <div class="qm-sec qm-desktop-only" id="qmSecBehavior">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_behavior">Movement &amp; Window</span><span style="font-weight:500" data-i18n="qm.multi_select">Multi-Select</span></div>
+          <div class="qm-row" id="qmAutoBlank" data-setting="auto_blank">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.auto_blank">🎯 Auto-Park in Blank Space</span>
+              <span class="qm-lbl-sub" data-i18n="qm.auto_blank_sub">Moves calmly when text covers it (~9s)</span>
+            </span>
+            <span class="qm-sw"></span>
+          </div>
+          <div class="qm-row" id="qmDodgeMouse" data-setting="dodge_cursor">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.dodge_mouse">🏀 Dodge Mouse (Bouncy Ball)</span>
+              <span class="qm-lbl-sub" data-i18n="qm.dodge_mouse_sub">Bounces away playfully · Hold Shift to catch</span>
+            </span>
+            <span class="qm-sw"></span>
+          </div>
+          <div class="qm-row" id="qmOnlyAi" data-setting="only_on_ai_apps">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.only_ai">👁️ Only on AI Apps</span>
+              <span class="qm-lbl-sub" data-i18n="qm.only_ai_sub">Auto-hide on Alt+Tab / Desktop</span>
+            </span>
+            <span class="qm-sw"></span>
+          </div>
+          <div class="qm-row" id="qmAutoLaunch" data-setting="auto_launch_with_antigravity">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.auto_launch">🚀 Auto-Launch with Antigravity</span>
+            </span>
+            <span class="qm-sw"></span>
+          </div>
+          <div class="qm-row" id="qmClickThrough" data-setting="click_through">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.click_through">🖱️ Click-Through (Ignore Clicks)</span>
+              <span class="qm-lbl-sub" data-i18n="qm.click_through_sub">Unlock anytime from system tray icon</span>
+            </span>
+            <span class="qm-sw"></span>
+          </div>
+          <div class="qm-act-row">
+            <button type="button" id="qmSnapAnother" class="qm-act-btn" data-i18n="qm.jump_another">⚡ Jump to Another Blank Spot</button>
+          </div>
+        </div>
+
+        <div class="qm-sec qm-desktop-only" id="qmSecSize">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_size">Overlay Size</span><span id="qmSizeReadout" style="font-family:ui-monospace,monospace">-</span></div>
+          <div class="qm-seg qm-seg-4">
+            <button type="button" id="qmSizeAuto" data-size="auto" data-i18n="qm.size_autofit">✨ Auto-Fit</button>
+            <button type="button" data-size="compact" data-i18n="qm.size_s">S 480</button>
+            <button type="button" data-size="medium" data-i18n="qm.size_m">M 660</button>
+            <button type="button" data-size="large" data-i18n="qm.size_l">L 840</button>
+          </div>
+        </div>
+
+        <div class="qm-act-row qm-desktop-only" id="qmSecLinks" style="margin-top:0;margin-bottom:5px">
+          <button type="button" id="qmOpenPreview" class="qm-act-btn" data-i18n="qm.open_preview">📊 Full Preview</button>
+          <button type="button" id="qmOpenLogs" class="qm-act-btn" data-i18n="qm.open_logs">📂 Logs</button>
+          <button type="button" id="qmRevokeConsent" class="qm-act-btn hidden" data-i18n="qm.revoke_consent">🔒 Revoke Scan</button>
+        </div>
+        <div class="qm-sticky-foot">
+          <div class="qm-act-row qm-desktop-only" id="qmSecExit" style="margin-top:0">
+            <button type="button" id="qmExit" class="qm-act-btn danger" data-i18n="qm.exit">✕ Exit</button>
+          </div>
+          <div class="qm-foot">
+            <span id="qmFootLeft" data-i18n="qm.foot_left">Dodging paused while menu is open</span>
+            <span data-i18n="qm.foot_right">Esc to close</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Themed Inline Rename Modal -->
+      <div id="renameModal" class="rename-backdrop" role="dialog" aria-modal="true">
+        <div class="rename-card">
+          <h4 data-i18n="rename.title">✏️ Rename Crew</h4>
+          <div id="renameSub" class="rename-sub"></div>
+          <input type="text" id="renameInput" class="rename-input" maxlength="64" autocomplete="off" />
+          <div class="rename-actions">
+            <button type="button" id="btnRenameCancel" data-i18n="rename.cancel">Cancel</button>
+            <button type="button" id="btnRenameSave" class="active" data-i18n="rename.save">Save</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- One-Time Overlay Control Micro Hint -->
+      <div id="overlayMicroHint" class="overlay-micro-hint" data-i18n="hint.overlay_micro">Drag = Spin 3D · Right-Drag = Move · Scroll = Zoom · Right-Click = Menu</div>
+
+      <!-- Inline Permission & Plain-Language Explanation Modal for Auto-Blank Space -->
+      <div id="consentModal" class="consent-backdrop">
+        <div class="consent-card">
+          <h4 data-i18n="consent.title">🎯 Permission: Auto-Jump to Blank Space</h4>
+          <div style="color:var(--muted)" data-i18n="consent.desc">
+            IdleCrews stays in Manual Drag Mode by default. Turning on Auto-Blank lets it detect empty areas on your IDE window:
+          </div>
+          <ul>
+            <li data-i18n="consent.li1">Reads a tiny low-res grayscale thumbnail in RAM only (~5 ms)</li>
+            <li data-i18n="consent.li2">Never saves screenshots or uploads anything (0 AI tokens)</li>
+            <li data-i18n="consent.li3">You can turn it OFF anytime and drag manually instead</li>
+          </ul>
+          <div class="consent-actions">
+            <button id="btnConsentCancel" data-i18n="consent.cancel">Keep Drag Mode</button>
+            <button id="btnConsentAllow" class="active" data-i18n="consent.allow">Allow &amp; Enable</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="telemetryPill" class="overlay-pill" data-i18n-title="drawer.title" title="Resource &amp; AI Token Monitor">
+        <span class="badge-zero" data-i18n="pill.zero_tok">0 AI tok</span>
+        <span id="pillMetrics">· 0 MB · 0.2 ms/f · 30 fps</span>
+      </div>
+
+      <div id="telemetryDrawer" class="telemetry-drawer">
+        <div class="t-title">
+          <span data-i18n="drawer.title">⚡ Resource &amp; AI Token Monitor</span>
+          <button id="btnCloseDrawer" data-i18n-title="aria.close" data-i18n-aria-label="aria.close" style="padding:2px 6px">✕</button>
+        </div>
+        <div class="drawer-style">
+          <div class="drawer-style-hdr">
+            <span data-i18n="drawer.avatar">🎨 Avatar &amp; Outfits</span>
+            <div class="drawer-style-acts">
+              <button type="button" id="btnOutfitDrawer" class="active">🎭 Topic</button>
+              <button type="button" id="btnShuffleDrawer" data-i18n-title="top.shuffle_title" title="Shuffle">🔀</button>
+            </div>
+          </div>
+          <div class="theme-pills" id="themePillsDrawer" role="group" data-i18n-aria-label="aria.theme" aria-label="Avatar Theme">
+            <button type="button" class="theme-pill active" data-theme="smart_mix" data-i18n="theme.smart_mix">✨ Smart</button>
+            <button type="button" class="theme-pill" data-theme="random_mix" data-i18n="theme.random_mix">🎲 All Mix</button>
+            <button type="button" class="theme-pill" data-theme="explorer" data-i18n="theme.explorer">🧭 Explorer</button>
+            <button type="button" class="theme-pill" data-theme="critter" data-i18n="theme.critter">🐰 Critter</button>
+            <button type="button" class="theme-pill" data-theme="astro" data-i18n="theme.astro">🤖 Astro</button>
+            <button type="button" class="theme-pill" data-theme="classic" data-i18n="theme.classic">🍡 Classic</button>
+          </div>
+        </div>
+        <div class="t-grid">
+          <div class="t-box">
+            <div class="t-k" data-i18n="drawer.ai_tokens">IdleCrews AI Tokens</div>
+            <div class="t-v ok" data-i18n="drawer.zero_local">0 tokens (Local)</div>
+          </div>
+          <div class="t-box">
+            <div class="t-k" data-i18n="drawer.ram_cpu">Backend RAM / CPU</div>
+            <div class="t-v" id="mRamCpu">-</div>
+          </div>
+          <div class="t-box">
+            <div class="t-k" data-i18n="drawer.poll_draw">Poll / UI Draw</div>
+            <div class="t-v" id="mPerf">-</div>
+          </div>
+          <div class="t-box">
+            <div class="t-k" data-i18n="drawer.agent_tok">Agent Ctx / Out Tok</div>
+            <div class="t-v" id="mTokens">-</div>
+          </div>
+        </div>
+        <div style="font-weight:600;margin-bottom:4px;color:var(--muted)" data-i18n="drawer.sessions_hdr">Active Sessions (Observed Read-Only)</div>
+        <table class="t-table">
+          <thead><tr><th data-i18n="drawer.th_crew">Crew</th><th data-i18n="drawer.th_project">Project</th><th data-i18n="drawer.th_ctx">Ctx</th><th data-i18n="drawer.th_out">Out</th></tr></thead>
+          <tbody id="mSessionRows"></tbody>
+        </table>
+        <div class="t-foot" id="mLogPath">Log: logs/telemetry.jsonl</div>
+      </div>
+
+      <div id="demoBar" class="demo-bar">
+        <button data-demo="huddle" data-i18n="demo.huddle">🤝 Team Huddle</button>
+        <button data-demo="local_ai" data-i18n="demo.local_ai">⚡ Local AI</button>
+        <button data-demo="web" data-i18n="demo.web">🌐 Web Search</button>
+        <button data-demo="sub_report" data-i18n="demo.sub_report">📦 Sub Report</button>
+        <button data-demo="ask_archive" data-i18n="demo.ask_archive">🕰️ Archive Ghost</button>
+        <button data-demo="spawn_subagent" data-i18n="demo.spawn_subagent">+Subagent</button>
+        <button data-demo="done" data-i18n="demo.done">✅ Finish to HUB</button>
+      </div>
+
+      <div class="hint" data-i18n="hint.stage">Drag to orbit 360° · Scroll to zoom · Click crew to focus · Double-click to rename</div>
+    </div>
+  </div>
+
+  <script src="/i18n.js"></script>
+  <script src="/stage/primitives.js"></script>
+  <script src="/stage/world_scenery.js"></script>
+  <script src="/stage/holo_fx.js"></script>
+  <script src="/stage/crew_poses.js"></script>
+  <script src="/stage/crew_renderer.js"></script>
+  <script src="/stage/labels_ui.js"></script>
+  <script src="/engine3d.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      const qs = new URLSearchParams(window.location.search);
+      const isOverlay = qs.get("overlay") === "1";
+      const isChroma = qs.get("chroma") === "1";
+      const isObs = qs.get("obs") === "1" || qs.get("clean") === "1";
+      const rawFps = Number(qs.get("fps"));
+      const targetFps = (Number.isFinite(rawFps) && rawFps > 0) ? Math.max(15, Math.min(60, Math.round(rawFps))) : 30;
+      if (isOverlay) {
+        document.body.classList.add("overlay-mode");
+        document.title = "IdleCrews Overlay · Living 3D Agent Studio";
+      }
+      if (isChroma) document.body.classList.add("chroma-key");
+      if (isObs) document.body.classList.add("obs-mode");
+
+      const fetchWithTimeout = (url, opts = {}, timeoutMs = 4000) => {
+        if (typeof AbortController === "undefined") {
+          return fetch(url, opts);
+        }
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs);
+        const merged = Object.assign({}, opts, { signal: ctrl.signal });
+        return fetch(url, merged).finally(() => clearTimeout(tid));
+      };
+      const fetchJson = (url, opts = {}, timeoutMs = 4000) =>
+        fetchWithTimeout(url, opts, timeoutMs).then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        });
+
+      const canvas = document.getElementById("stage");
+      const connDot = document.getElementById("connDot");
+      const demoBar = document.getElementById("demoBar");
+      const pillMetrics = document.getElementById("pillMetrics");
+      const drawer = document.getElementById("telemetryDrawer");
+
+      const I18N = window.IdleCrewsI18n;
+      const rawUrlLang = qs.get("lang");
+      const normUrlLang = rawUrlLang ? I18N.normalize(rawUrlLang) : null;
+      let urlLangOverride = (normUrlLang && I18N.CONCRETE.includes(normUrlLang)) ? normUrlLang : null;
+      let langPref = urlLangOverride || "auto";
+      let effLang = I18N.resolve(langPref, null);
+      let langReqSeq = 0;
+      const tr = (key, vars) => I18N.t(effLang, key, vars);
+
+      let lastSnap = null;
+      const fmtTok = (n) => {
+        n = Number(n || 0);
+        if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+        if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+        return String(n);
+      };
+
+      const renameModal = document.getElementById("renameModal");
+      const renameSub = document.getElementById("renameSub");
+      const renameInput = document.getElementById("renameInput");
+      const btnRenameCancel = document.getElementById("btnRenameCancel");
+      const btnRenameSave = document.getElementById("btnRenameSave");
+      let renameTargetCrew = null;
+      let renamePausedDodge = false;
+
+      const closeRenameModal = (submit) => {
+        if (!renameModal || !renameModal.classList.contains("open")) return;
+        const crew = renameTargetCrew;
+        const val = renameInput ? renameInput.value : "";
+        renameModal.classList.remove("open");
+        renameTargetCrew = null;
+        if (renamePausedDodge) {
+          renamePausedDodge = false;
+          lastMenuToggleTs = performance.now();
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
+          }, 2000).catch(() => {});
+        }
+        stage.setExternalPointer(-999, -999, false);
+        if (submit && crew) {
+          fetchWithTimeout("/api/rename", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: crew.id, alias: val }),
+          }, 4000).catch(() => {});
+        }
+      };
+
+      const promptRename = (crew) => {
+        if (!crew || isObs) return;
+        stage.setExternalPointer(-999, -999, false);
+        renameTargetCrew = crew;
+        renamePausedDodge = Boolean(overlayState && overlayState.available && !quickMenu.classList.contains("open"));
+        if (renamePausedDodge) {
+          lastMenuToggleTs = performance.now();
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: true, menu_seq: ++menuSeq }),
+          }, 2000).catch(() => {});
+        }
+        if (renameSub) renameSub.textContent = crew.name || "";
+        if (renameInput) {
+          renameInput.placeholder = tr("rename.placeholder");
+          renameInput.value = crew.name || "";
+        }
+        if (renameModal) renameModal.classList.add("open");
+        setTimeout(() => {
+          if (renameInput) {
+            renameInput.focus();
+            renameInput.select();
+          }
+        }, 20);
+      };
+      if (btnRenameCancel) btnRenameCancel.onclick = () => closeRenameModal(false);
+      if (btnRenameSave) btnRenameSave.onclick = () => closeRenameModal(true);
+      if (renameInput) {
+        renameInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); closeRenameModal(true); }
+          else if (e.key === "Escape") { e.preventDefault(); closeRenameModal(false); }
+        });
+      }
+      if (renameModal) {
+        renameModal.addEventListener("pointerdown", (e) => {
+          if (e.target === renameModal) closeRenameModal(false);
+        });
+      }
+
+      const toastEl = document.getElementById("toast");
+      let toastTimer = 0;
+      const showToast = (msg) => {
+        if (isObs) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+      };
+
+      const initThemeParam = (qs.get("theme") || "").toLowerCase();
+      const optFloat = (k) => { const v = qs.get(k); if (v === null || v === "") return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+      const initOrbit = qs.get("orbit") !== "0";
+      const initDim = qs.get("dim") !== "0";
+      const stage = new IdleCrewsStage(canvas, {
+        darkTheme: initThemeParam !== "light",
+        transparentBg: isChroma,
+        targetFps,
+        autoOrbit: initOrbit,
+        autoDim: initDim,
+        initYaw: optFloat("yaw"),
+        initPitch: optFloat("pitch"),
+        initZoom: optFloat("zoom"),
+        onFocusChange: (id, ackAction) => {
+          if (isObs || !lastSnap || !lastSnap.crews) return;
+          const c = lastSnap.crews.find((x) => x.id === id);
+          if (!c || c.zone !== "ready") return;
+          if (!isOverlay || c.source === "demo") {
+            if (ackAction === "sent_to_lounge") showToast(tr("toast.lounge_web", { name: c.name }));
+            return;
+          }
+          if (c.source !== "local_ai" && navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(c.name).catch(() => {});
+          }
+          fetchJson("/api/overlay/focus-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: c.id, project: c.project || "", name: c.name }),
+          }, 3000).then((res) => {
+            if (ackAction === "sent_to_lounge") {
+              showToast(res.focused ? tr("toast.lounge_focus", { name: c.name }) : tr("toast.lounge_only", { name: c.name }));
+            } else if (c.source !== "local_ai") {
+              showToast(res.focused ? tr("toast.focus_copy", { name: c.name }) : tr("toast.copy_only", { name: c.name }));
+            }
+          }).catch(() => {});
+        },
+        onDoubleClickCrew: (crew) => promptRename(crew),
+      });
+      stage.setLanguage(effLang);
+      stage.start();
+
+      // Avatar Theme, Topic Outfits, UI Theme (Auto/Dark/Light), Language & Wardrobe Shuffle controls (synced live via SSE!)
+      let styleState = { avatar_theme: "smart_mix", outfit_mode: "topic", wardrobe_seed: 0, theme: "auto" };
+      const selThemeTop = document.getElementById("selThemeTop");
+      const selLangTop = document.getElementById("selLangTop");
+      const selLangHeader = document.getElementById("selLangHeader");
+      const btnThemeTop = document.getElementById("btnThemeTop");
+      const uiThemePillBtns = Array.from(document.querySelectorAll("#uiThemePillsMenu .qm-uitheme-btn"));
+      const emptyStageCard = document.getElementById("emptyStageCard");
+      const btnEmptyTryDemo = document.getElementById("btnEmptyTryDemo");
+      const btnEmptyConnect = document.getElementById("btnEmptyConnect");
+      const emptyConnectPanel = document.getElementById("emptyConnectPanel");
+      const emptyDetectedList = document.getElementById("emptyDetectedList");
+      const emptyCursorCmd = document.getElementById("emptyCursorCmd");
+      const emptyObsUrl = document.getElementById("emptyObsUrl");
+      const btnEmptyTestCrew = document.getElementById("btnEmptyTestCrew");
+      const emptyLangBtns = Array.from(document.querySelectorAll("[data-empty-lang]"));
+      const btnDismissEmpty = document.getElementById("btnDismissEmpty");
+      let emptyDismissed = false;
+      if (emptyObsUrl) {
+        emptyObsUrl.textContent = `${window.location.origin}/?obs=1&fps=60`;
+      }
+      const wireCopyCode = (el) => {
+        if (!el) return;
+        el.onclick = () => {
+          const txt = el.textContent || "";
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(() => showToast(tr("toast.copy_only", { name: txt.slice(0, 32) }))).catch(() => {});
+          }
+        };
+      };
+      wireCopyCode(emptyCursorCmd);
+      wireCopyCode(emptyObsUrl);
+
+      function refreshDetectedToolsPanel() {
+        if (!emptyDetectedList) return;
+        fetchJson("/api/detected-tools", {}, 3000).then((res) => {
+          const tools = (res && Array.isArray(res.tools)) ? res.tools : [];
+          emptyDetectedList.textContent = "";
+          for (const t of tools) {
+            const chip = document.createElement("span");
+            chip.className = "empty-det-chip" + (t.active ? " on" : "");
+            const dot = document.createElement("span");
+            dot.className = "empty-det-dot";
+            const lbl = document.createElement("span");
+            lbl.textContent = t.label || t.id || "";
+            chip.appendChild(dot);
+            chip.appendChild(lbl);
+            emptyDetectedList.appendChild(chip);
+          }
+        }).catch(() => {});
+      }
+      if (btnEmptyConnect && emptyConnectPanel) {
+        btnEmptyConnect.onclick = () => {
+          const open = emptyConnectPanel.classList.toggle("open");
+          if (open) refreshDetectedToolsPanel();
+        };
+      }
+      if (btnEmptyTestCrew) {
+        btnEmptyTestCrew.onclick = () => {
+          fetchJson("/api/event", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: "test-crew-1",
+              name: "Test Crew",
+              project: "Quick Test",
+              zone: "working",
+              activity: "coding",
+              detail: "Testing IdleCrews live webhook",
+              progress_pct: 0.42,
+              ttl: 45,
+              source: "webhook",
+            }),
+          }, 4000).then(() => {
+            showToast(tr("toast.test_crew_sent"));
+          }).catch(() => {});
+        };
+      }
+      if (btnDismissEmpty) {
+        btnDismissEmpty.onclick = () => {
+          emptyDismissed = true;
+          if (emptyStageCard) emptyStageCard.classList.remove("show");
+        };
+      }
+      if (emptyStageCard && isOverlay) {
+        emptyStageCard.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          setQuickMenuOpen(!quickMenu.classList.contains("open"), true);
+        });
+      }
+      const themePillBtns = Array.from(document.querySelectorAll("#themePillsDrawer .theme-pill, #themePillsMenu .theme-pill"));
+
+      const prefersLightMq = (typeof window.matchMedia === "function")
+        ? window.matchMedia("(prefers-color-scheme: light)")
+        : null;
+
+      function resolveIsDarkTheme() {
+        const pref = styleState.theme || "auto";
+        if (pref === "dark") return true;
+        if (pref === "light") return false;
+        if (isOverlay && !isObs && typeof overlayState.parked_luma === "number" && Number.isFinite(overlayState.parked_luma)) {
+          return overlayState.parked_luma < 145;
+        }
+        return !(prefersLightMq && prefersLightMq.matches);
+      }
+
+      function applyUiTheme() {
+        const isDark = resolveIsDarkTheme();
+        document.documentElement.classList.toggle("light-theme", !isDark);
+        document.body.classList.toggle("light-theme", !isDark);
+        stage.setTheme(isDark);
+        const pref = styleState.theme || "auto";
+        if (btnThemeTop) {
+          btnThemeTop.textContent = tr(pref === "dark" ? "top.ui_dark" : (pref === "light" ? "top.ui_light" : "top.ui_auto"));
+        }
+        for (const b of uiThemePillBtns) {
+          b.classList.toggle("active", b.dataset.uitheme === pref);
+        }
+      }
+      if (prefersLightMq) {
+        const onSchemeChg = () => { if ((styleState.theme || "auto") === "auto") applyUiTheme(); };
+        if (prefersLightMq.addEventListener) prefersLightMq.addEventListener("change", onSchemeChg);
+        else if (prefersLightMq.addListener) prefersLightMq.addListener(onSchemeChg);
+      }
+      const langPillBtns = Array.from(document.querySelectorAll("#langPillsMenu .qm-lang-btn"));
+      const btnOutfitTop = document.getElementById("btnOutfitTop");
+      const btnOutfitDrawer = document.getElementById("btnOutfitDrawer");
+      const btnOutfitMenu = document.getElementById("btnOutfitMenu");
+      const btnShuffleTop = document.getElementById("btnShuffleTop");
+      const btnShuffleDrawer = document.getElementById("btnShuffleDrawer");
+      const btnShuffleMenu = document.getElementById("btnShuffleMenu");
+
+      function applyLanguageDOM() {
+        document.documentElement.lang = effLang === "zh" ? "zh-CN" : effLang;
+        stage.setLanguage(effLang);
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          el.textContent = tr(el.dataset.i18n);
+        });
+        document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+          el.title = tr(el.dataset.i18nTitle);
+        });
+        document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
+          el.setAttribute("aria-label", tr(el.dataset.i18nAriaLabel));
+        });
+        if (selLangTop && selLangTop.value !== langPref) selLangTop.value = langPref;
+        if (selLangHeader && selLangHeader.value !== langPref) selLangHeader.value = langPref;
+        for (const b of langPillBtns) {
+          b.classList.toggle("active", b.dataset.lang === langPref);
+        }
+        for (const eb of emptyLangBtns) {
+          eb.classList.toggle("active", eb.dataset.emptyLang === effLang);
+        }
+        if (renameInput) renameInput.placeholder = tr("rename.placeholder");
+        syncStyleControls(styleState);
+        if (typeof syncOverlayMenus === "function") syncOverlayMenus();
+        const bOrb = document.getElementById("btnOrbit");
+        if (bOrb) {
+          bOrb.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
+          bOrb.classList.toggle("active", Boolean(stage.autoOrbit));
+        }
+        const bDim = document.getElementById("btnDim");
+        if (bDim) {
+          bDim.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
+          bDim.classList.toggle("active", Boolean(stage.autoDim));
+        }
+        const pmNow = (lastSnap && lastSnap.stats && lastSnap.stats.privacy_mode) || "safe";
+        const logFile = (pmNow === "full" && lastSnap && lastSnap.telemetry && lastSnap.telemetry.log_file) || "logs/telemetry.jsonl";
+        const mLogEl = document.getElementById("mLogPath");
+        if (mLogEl) mLogEl.textContent = `${tr("drawer.log_prefix")} ${logFile}`;
+        if (lastSnap && drawer.classList.contains("open")) {
+          renderSessionRows(lastSnap);
+        }
+      }
+
+      function syncLanguageState(pref, serverEff) {
+        if (urlLangOverride) return;
+        const nextPref = I18N.normalize(pref);
+        const nextEff = I18N.resolve(nextPref, serverEff);
+        const changed = (nextPref !== langPref || nextEff !== effLang);
+        langPref = nextPref;
+        effLang = nextEff;
+        if (changed) applyLanguageDOM();
+      }
+
+      function postLanguage(nextLang) {
+        const clean = I18N.normalize(nextLang);
+        // Explicit user click ALWAYS overrides any initial ?lang= query param!
+        urlLangOverride = null;
+        const seq = ++langReqSeq;
+        fetchJson("/api/language", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ language: clean }),
+        }, 4000)
+          .then((res) => {
+            if (seq !== langReqSeq) return;
+            if (res && res.ok) {
+              langPref = I18N.normalize(res.language);
+              effLang = I18N.resolve(langPref, res.effective_language);
+              applyLanguageDOM();
+              const label = langPref === "auto"
+                ? `${tr("qm.lang_auto_plain")} (${I18N.nativeName(effLang)})`
+                : I18N.nativeName(langPref);
+              showToast(tr("toast.lang_set", { label }));
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (selLangTop) selLangTop.onchange = () => postLanguage(selLangTop.value);
+      if (selLangHeader) selLangHeader.onchange = () => postLanguage(selLangHeader.value);
+      for (const lb of langPillBtns) {
+        lb.onclick = () => postLanguage(lb.dataset.lang);
+      }
+      for (const eb of emptyLangBtns) {
+        eb.onclick = () => postLanguage(eb.dataset.emptyLang);
+      }
+
+      function syncStyleControls(st) {
+        if (!st) return;
+        if (st.avatar_theme) styleState.avatar_theme = st.avatar_theme;
+        if (st.outfit_mode) styleState.outfit_mode = st.outfit_mode;
+        if (st.wardrobe_seed !== undefined) styleState.wardrobe_seed = Number(st.wardrobe_seed || 0);
+        if (st.theme && ["auto", "dark", "light"].includes(st.theme) && !urlThemeOverride) styleState.theme = st.theme;
+        if (selThemeTop && selThemeTop.value !== styleState.avatar_theme) selThemeTop.value = styleState.avatar_theme;
+        for (const p of themePillBtns) {
+          p.classList.toggle("active", p.dataset.theme === styleState.avatar_theme);
+        }
+        const isTopic = styleState.outfit_mode === "topic";
+        for (const b of [btnOutfitTop, btnOutfitDrawer, btnOutfitMenu]) {
+          if (!b) continue;
+          b.classList.toggle("active", isTopic);
+          b.textContent = tr(isTopic ? "top.outfit_topic" : "top.outfit_random");
+        }
+        applyUiTheme();
+      }
+
+      let serverBootId = "";
+      let lastBounceSeq = -1;
+      let sendViewportFn = null;
+
+      function renderSessionRows(snap) {
+        const tbody = document.getElementById("mSessionRows");
+        if (!tbody) return;
+        tbody.textContent = "";
+        const list = (snap && Array.isArray(snap.crews)) ? snap.crews : [];
+        if (!list.length) {
+          const trEl = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 4;
+          td.style.color = "var(--muted)";
+          td.textContent = tr("drawer.no_sessions");
+          trEl.appendChild(td);
+          tbody.appendChild(trEl);
+        } else {
+          for (const c of list) {
+            const trEl = document.createElement("tr");
+            for (const val of [c.name || "", c.project || "-", fmtTok(c.context_tokens), fmtTok(c.total_output_tokens)]) {
+              const td = document.createElement("td");
+              td.textContent = val;
+              trEl.appendChild(td);
+            }
+            tbody.appendChild(trEl);
+          }
+        }
+      }
+
+      function renderTelemetryDrawer(snap) {
+        if (!snap || typeof snap !== "object") return;
+        const tele = snap.telemetry || {};
+        const app = tele.idlecrews_app || {};
+        const obs = tele.observed_agents || {};
+        const pm = (snap.stats && snap.stats.privacy_mode) || "safe";
+        const uiM = stage.getMetrics();
+        document.getElementById("mRamCpu").textContent = `${app.backend_ram_mb || 0} MB · ${app.backend_cpu_pct || 0}%`;
+        document.getElementById("mPerf").textContent = `${app.adapter_poll_ms || 0}ms · ${uiM.draw_ms}ms/f`;
+        document.getElementById("mTokens").textContent = `${fmtTok(obs.active_context_tokens)} · ${fmtTok(obs.cum_output_tokens)}`;
+        const shownLog = (pm === "full" && tele.log_file) ? tele.log_file : "logs/telemetry.jsonl";
+        document.getElementById("mLogPath").textContent = `${tr("drawer.log_prefix")} ${shownLog}`;
+        renderSessionRows(snap);
+      }
+
+      function handleServerRestart(nextBootId, isClickThrough = false) {
+        if (nextBootId) serverBootId = nextBootId;
+        lastOverlayRev = 0;
+        lastBounceSeq = -1;
+        overlayStateLoaded = false;
+        if (stage && stage.seenPulses) stage.seenPulses.clear();
+        fetchOverlayState();
+        if (sendViewportFn) sendViewportFn(true);
+        if (isOverlay && quickMenu && quickMenu.classList.contains("open")) {
+          if (isClickThrough) {
+            setQuickMenuOpen(false, false);
+          } else {
+            lastMenuToggleTs = performance.now();
+            const seq = ++menuSeq;
+            fetchWithTimeout("/api/overlay/settings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ menu_open: true, menu_seq: seq }),
+            }, 3000).catch(() => {});
+          }
+        }
+      }
+
+      function applySnapshot(snap) {
+        if (!snap || typeof snap !== "object") return;
+        if (typeof snap.server_boot_id === "string" && snap.server_boot_id) {
+          if (serverBootId && snap.server_boot_id !== serverBootId) {
+            handleServerRestart(snap.server_boot_id, Boolean(overlayState.click_through));
+          } else {
+            serverBootId = snap.server_boot_id;
+          }
+        }
+        lastSnap = snap;
+        stage.setState(snap);
+
+        const isDemo = snap.mode === "demo";
+        const crewCount = Array.isArray(snap.crews) ? snap.crews.length : 0;
+        if (crewCount > 0) emptyDismissed = false;
+        if (emptyStageCard) {
+          emptyStageCard.classList.toggle("show", !isObs && !isDemo && crewCount === 0 && !emptyDismissed);
+        }
+        document.getElementById("btnLive").classList.toggle("active", !isDemo);
+        document.getElementById("btnDemo").classList.toggle("active", isDemo);
+        document.querySelectorAll(".qm-mode-btn").forEach((b) => b.classList.toggle("active", (b.dataset.mode === "demo") === isDemo));
+        const qmDemoActs = document.getElementById("qmDemoActs");
+        if (qmDemoActs) qmDemoActs.classList.toggle("show", isDemo);
+        demoBar.classList.toggle("show", isDemo && !isObs);
+
+        const pm = (snap.stats && snap.stats.privacy_mode) || "safe";
+        document.querySelectorAll(".priv-btn, .qm-priv-btn").forEach((b) => b.classList.toggle("active", b.dataset.priv === pm));
+
+        if (snap.stats) {
+          if (snap.stats.language) {
+            syncLanguageState(snap.stats.language, snap.stats.effective_language);
+          }
+          syncStyleControls(snap.stats);
+        }
+
+        const tele = snap.telemetry || {};
+        const app = tele.idlecrews_app || {};
+        const uiM = stage.getMetrics();
+        pillMetrics.textContent = isOverlay
+          ? `· ${app.backend_ram_mb || 0}MB`
+          : `· ${app.backend_ram_mb || 0} MB · ${uiM.draw_ms} ms/f · ${uiM.fps} fps`;
+
+        if (drawer.classList.contains("open")) {
+          renderTelemetryDrawer(snap);
+        }
+      }
+
+      if (qs.get("drawer") === "1") {
+        drawer.classList.add("open");
+        document.body.classList.add("drawer-open");
+      }
+      if (qs.get("menu") === "1") {
+        document.getElementById("quickMenu").classList.add("open");
+        document.body.classList.add("menu-open");
+      }
+      if (qs.get("hover") === "1") {
+        document.body.classList.add("overlay-hovered");
+      }
+      if (qs.get("consent") === "1") document.getElementById("consentModal").classList.add("open");
+      const rawUrlTheme = (qs.get("theme") || "").toLowerCase();
+      let urlThemeOverride = ["auto", "dark", "light"].includes(rawUrlTheme) ? rawUrlTheme : null;
+      if (urlThemeOverride) {
+        styleState.theme = urlThemeOverride;
+      }
+
+      // Connect SSE stream (or 1-shot fetch when ?snapshot=1 for headless visual QA)
+      let activeEs = null;
+      let sseHadOpen = false;
+      let reconnectTimer = 0;
+      function connect() {
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
+        if (qs.get("snapshot") === "1") {
+          fetchJson("/api/state", {}, 5000).then(applySnapshot).catch(() => {});
+          return;
+        }
+        if (activeEs) {
+          try { activeEs.close(); } catch (_) {}
+          activeEs = null;
+        }
+        const es = new EventSource("/api/stream");
+        activeEs = es;
+        es.onopen = () => {
+          connDot.style.background = "#34d399";
+          if (sseHadOpen) {
+            handleServerRestart(serverBootId);
+          }
+          sseHadOpen = true;
+        };
+        es.onmessage = (e) => {
+          try { applySnapshot(JSON.parse(e.data)); } catch (_) {}
+        };
+        es.onerror = () => {
+          connDot.style.background = "#f59e0b";
+          if (activeEs === es) activeEs = null;
+          try { es.close(); } catch (_) {}
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(connect, 1800);
+          }
+        };
+      }
+      connect();
+
+      // OS Cursor Tracking (12Hz) in overlay mode:
+      // 1) When Click-Through is ON: hides all outer controls & forwards cursor to 3D hover cards
+      // 2) When Click-Through is OFF: keeps corner buttons visible across transparent chroma-key gaps
+      //    around the circular 3D disk so moving from the stage to any corner stays 100% clickable!
+      if (isOverlay && !isObs && qs.get("snapshot") !== "1") {
+        let cursorBusy = false;
+        let leaveTimer = 0;
+        let prevCt = false;
+        let lastStateRetryTs = 0;
+        const cursorTimer = setInterval(() => {
+          if (overlayStateLoaded && !overlayState.available) {
+            clearInterval(cursorTimer);
+            return;
+          }
+          if (cursorBusy || document.hidden) return;
+          cursorBusy = true;
+          fetchJson("/api/overlay/cursor", {}, 1500)
+            .then((c) => {
+              if (!c || typeof c !== "object") return;
+              if (typeof c.server_boot_id === "string" && c.server_boot_id) {
+                if (serverBootId && c.server_boot_id !== serverBootId) {
+                  handleServerRestart(c.server_boot_id, Boolean(c.click_through));
+                  return;
+                } else {
+                  serverBootId = c.server_boot_id;
+                }
+              }
+              if (!overlayStateLoaded) {
+                const nowMs = performance.now();
+                if (nowMs - lastStateRetryTs > 2000) {
+                  lastStateRetryTs = nowMs;
+                  fetchOverlayState();
+                }
+              }
+              const ct = Boolean(c.click_through);
+              const inside = Boolean(c.inside);
+              const cRev = typeof c.rev === "number" ? c.rev : null;
+              if (cRev === null || cRev >= lastOverlayRev) {
+                if (cRev !== null) lastOverlayRev = cRev;
+                let changed = false;
+                for (const k of ["auto_blank", "user_placed", "dodge_cursor", "auto_fit_size", "only_on_ai_apps", "auto_launch_with_antigravity", "click_through", "width", "height", "parked_luma", "dpr", "consented", "antigravity_installed"]) {
+                  if (c[k] !== undefined && overlayState[k] !== c[k]) {
+                    overlayState[k] = c[k];
+                    changed = true;
+                  }
+                }
+                if (changed) {
+                  syncOverlayMenus();
+                  if ((styleState.theme || "auto") === "auto") applyUiTheme();
+                }
+              }
+              // Bidirectional menu_open reconciliation so backend & DOM NEVER deadlock out of sync!
+              const menuAge = performance.now() - lastMenuToggleTs;
+              const renameOpen = Boolean(renameModal && renameModal.classList.contains("open"));
+              if (c.menu_open === false && quickMenu.classList.contains("open") && menuAge > 1200) {
+                setQuickMenuOpen(false, false);
+              } else if (c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && menuAge > 2000 && overlayState.available) {
+                lastMenuToggleTs = performance.now();
+                fetchWithTimeout("/api/overlay/settings", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
+                }, 2500).catch(() => {});
+              }
+              const evList = Array.isArray(c.bounce_events) && c.bounce_events.length
+                ? c.bounce_events
+                : (c.bounce && typeof c.bounce.seq === "number" ? [c.bounce] : []);
+              if (evList.length) {
+                if (lastBounceSeq < 0) {
+                  lastBounceSeq = evList[evList.length - 1].seq;
+                } else {
+                  for (const ev of evList) {
+                    if (ev && typeof ev.seq === "number" && ev.seq > lastBounceSeq) {
+                      lastBounceSeq = ev.seq;
+                      if (stage.triggerBounce) {
+                        stage.triggerBounce(ev.kind, ev.vx, ev.vy, ev.amp);
+                      }
+                    }
+                  }
+                }
+              }
+              document.body.classList.toggle("click-through", ct);
+              if (ct) {
+                if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = 0; }
+                document.body.classList.remove("overlay-hovered");
+                drawer.classList.remove("open");
+                document.body.classList.remove("drawer-open");
+                consentModal.classList.remove("open");
+                closeRenameModal(false);
+                pendingConsentAction = "auto_blank";
+                setQuickMenuOpen(false, false);
+                cancelActiveWinInteraction();
+                stage.setExternalPointer(c.x, c.y, inside);
+              } else {
+                if (!inside && !stage.dragging) {
+                  stage.setExternalPointer(-999, -999, false);
+                } else if (prevCt && !inside) {
+                  stage.setExternalPointer(-999, -999, false);
+                }
+                if (inside) {
+                  if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = 0; }
+                  document.body.classList.add("overlay-hovered");
+                } else if (document.body.classList.contains("overlay-hovered") && !leaveTimer) {
+                  leaveTimer = setTimeout(() => {
+                    leaveTimer = 0;
+                    document.body.classList.remove("overlay-hovered");
+                  }, 260);
+                }
+              }
+              prevCt = ct;
+            })
+            .catch(() => {})
+            .finally(() => { cursorBusy = false; });
+        }, 80);
+      }
+
+      // Report UI draw_ms / fps back to telemetry log every 10s (bounded single-in-flight + timeout!)
+      let metricsBusy = false;
+      setInterval(() => {
+        if (metricsBusy || document.hidden || qs.get("snapshot") === "1") return;
+        metricsBusy = true;
+        const m = stage.getMetrics();
+        fetchWithTimeout("/api/ui-metrics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(m),
+        }, 4000).catch(() => {}).finally(() => { metricsBusy = false; });
+      }, 10000);
+
+      function postStyle(patch) {
+        fetchJson("/api/style", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        }, 4000).then((res) => {
+          if (res && res.ok) {
+            syncStyleControls(res);
+            stage.setAvatarStyle(res);
+          }
+        }).catch(() => {});
+      }
+
+      if (selThemeTop) selThemeTop.onchange = () => postStyle({ avatar_theme: selThemeTop.value });
+      for (const p of themePillBtns) {
+        p.onclick = () => postStyle({ avatar_theme: p.dataset.theme });
+      }
+      for (const b of [btnOutfitTop, btnOutfitDrawer, btnOutfitMenu]) {
+        if (b) b.onclick = () => postStyle({ outfit_mode: styleState.outfit_mode === "topic" ? "random" : "topic" });
+      }
+      for (const b of [btnShuffleTop, btnShuffleDrawer, btnShuffleMenu]) {
+        if (b) b.onclick = () => {
+          postStyle({ shuffle: true });
+          showToast(tr("toast.shuffled"));
+        };
+      }
+
+      if (btnThemeTop) {
+        btnThemeTop.onclick = () => {
+          urlThemeOverride = null;
+          const order = ["auto", "dark", "light"];
+          const cur = styleState.theme || "auto";
+          const next = order[(order.indexOf(cur) + 1) % order.length];
+          postStyle({ theme: next });
+        };
+      }
+      for (const tb of uiThemePillBtns) {
+        tb.onclick = () => {
+          urlThemeOverride = null;
+          postStyle({ theme: tb.dataset.uitheme });
+        };
+      }
+      if (btnEmptyTryDemo) {
+        btnEmptyTryDemo.onclick = () => fetchWithTimeout("/api/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "demo" }),
+        }, 4000).catch(() => {});
+      }
+
+      // Controls
+      document.getElementById("btnLive").onclick = () => fetchWithTimeout("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "live" }) }, 4000).catch(() => {});
+      document.getElementById("btnDemo").onclick = () => fetchWithTimeout("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "demo" }) }, 4000).catch(() => {});
+      document.querySelectorAll(".qm-mode-btn").forEach((b) => {
+        b.onclick = () => fetchWithTimeout("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: b.dataset.mode }) }, 4000).catch(() => {});
+      });
+      document.querySelectorAll(".priv-btn, .qm-priv-btn").forEach((b) => {
+        b.onclick = () => {
+          const pm = b.dataset.priv;
+          fetchWithTimeout("/api/privacy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: pm }) }, 4000)
+            .then((r) => {
+              if (r && r.ok && pm === "full") showToast(tr("toast.full_warn"));
+            })
+            .catch(() => {});
+        };
+      });
+      document.querySelectorAll("[data-demo]").forEach((b) => {
+        b.onclick = () => fetchWithTimeout("/api/demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: b.dataset.demo }) }, 4000).catch(() => {});
+      });
+
+      const btnOrbit = document.getElementById("btnOrbit");
+      btnOrbit.onclick = () => {
+        stage.setAutoOrbit(!stage.autoOrbit);
+        btnOrbit.classList.toggle("active", stage.autoOrbit);
+        btnOrbit.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
+      };
+      const btnDim = document.getElementById("btnDim");
+      btnDim.onclick = () => {
+        stage.setAutoDim(!stage.autoDim);
+        btnDim.classList.toggle("active", stage.autoDim);
+        btnDim.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
+      };
+      document.getElementById("btnRename").onclick = () => {
+        if (!lastSnap || !lastSnap.crews || !lastSnap.crews.length) return;
+        const fc = lastSnap.crews.find((c) => c.id === stage.focusedId) || lastSnap.crews[0];
+        promptRename(fc);
+      };
+      document.getElementById("telemetryPill").onclick = () => {
+        const isOpen = drawer.classList.toggle("open");
+        document.body.classList.toggle("drawer-open", isOpen);
+        if (isOpen) {
+          setQuickMenuOpen(false, true);
+          if (lastSnap) renderTelemetryDrawer(lastSnap);
+        }
+      };
+      document.getElementById("btnCloseDrawer").onclick = () => {
+        drawer.classList.remove("open");
+        document.body.classList.remove("drawer-open");
+      };
+
+      // --- Manual Drag Mode + In-Overlay Multi-Toggle Quick Menu + Consent Flow ---
+      let overlayState = {
+        available: false, auto_blank: false, user_placed: false, consented: false,
+        click_through: false, dodge_cursor: false, auto_fit_size: true,
+        only_on_ai_apps: false, auto_launch_with_antigravity: false,
+        antigravity_installed: true, dpr: 1, width: 660, height: 480,
+      };
+      let overlayStateLoaded = false;
+      let lastOverlayRev = 0;
+      let menuSeq = 0;
+      let lastMenuToggleTs = 0;
+      let pendingConsentAction = "auto_blank";
+      const btnBlankTop = document.getElementById("btnBlankTop");
+      const btnBlankMini = document.getElementById("btnBlankMini");
+      const btnMenuMini = document.getElementById("btnMenuMini");
+      const dragHandle = document.getElementById("dragHandle");
+      const resizeGrip = document.getElementById("resizeGrip");
+      const quickMenu = document.getElementById("quickMenu");
+      const qmUnpinTag = document.getElementById("qmUnpinTag");
+      const qmSizeReadout = document.getElementById("qmSizeReadout");
+      const consentModal = document.getElementById("consentModal");
+
+      function applyOverlayPatch(st) {
+        if (!st || typeof st !== "object") return false;
+        if (typeof st.rev === "number") {
+          if (st.rev < lastOverlayRev) return false;
+          lastOverlayRev = st.rev;
+        }
+        Object.assign(overlayState, st);
+        overlayStateLoaded = true;
+        return true;
+      }
+
+      function syncOverlayMenus() {
+        const on = Boolean(overlayState.auto_blank);
+        const pinned = Boolean(overlayState.auto_blank && overlayState.user_placed);
+        const avail = Boolean(overlayState.available);
+        const hideDesktopCtrls = !avail;
+        btnBlankTop.style.display = avail ? "" : "none";
+        if (dragHandle) dragHandle.style.display = hideDesktopCtrls ? "none" : "";
+        if (btnBlankMini) btnBlankMini.style.display = hideDesktopCtrls ? "none" : "";
+        if (resizeGrip) resizeGrip.style.display = hideDesktopCtrls ? "none" : "";
+        const qmFootLeft = document.getElementById("qmFootLeft");
+        if (qmFootLeft) qmFootLeft.style.display = hideDesktopCtrls ? "none" : "";
+        btnBlankTop.classList.toggle("active", on);
+        btnBlankTop.textContent = tr(on ? (pinned ? "top.auto_blank_pinned" : "top.auto_blank_on") : "top.auto_blank_off");
+        btnBlankMini.classList.toggle("on", on);
+        btnBlankMini.textContent = tr(on ? (pinned ? "dock.pinned" : "dock.auto_on") : "dock.auto_off");
+
+        document.querySelectorAll(".qm-desktop-only").forEach((el) => {
+          el.classList.toggle("hidden", hideDesktopCtrls);
+        });
+        const qmAutoLaunchRow = document.getElementById("qmAutoLaunch");
+        if (qmAutoLaunchRow) {
+          const showAg = !overlayStateLoaded || Boolean(overlayState.antigravity_installed || overlayState.auto_launch_with_antigravity);
+          qmAutoLaunchRow.classList.toggle("hidden", !showAg);
+        }
+        const qmRevokeBtn = document.getElementById("qmRevokeConsent");
+        if (qmRevokeBtn) {
+          qmRevokeBtn.classList.toggle("hidden", !(avail && overlayState.consented));
+        }
+        if (qmUnpinTag) qmUnpinTag.classList.toggle("show", pinned);
+
+        document.querySelectorAll("#quickMenu .qm-row[data-setting]").forEach((row) => {
+          const k = row.dataset.setting;
+          row.classList.toggle("on", Boolean(overlayState[k]));
+        });
+
+        const af = Boolean(overlayState.auto_fit_size);
+        const w = Number(overlayState.width || 660);
+        const h = Number(overlayState.height || 480);
+        const effDpr = Math.max(1, Number(overlayState.dpr) || Number(window.devicePixelRatio) || 1);
+        const logW = Math.round(w / effDpr);
+        const logH = Math.round(h / effDpr);
+        if (qmSizeReadout) qmSizeReadout.textContent = `${logW}×${logH}`;
+        document.querySelectorAll("#quickMenu [data-size]").forEach((b) => {
+          const sz = b.dataset.size;
+          const active = sz === "auto" ? af : (!af && (
+            (sz === "compact" && logW <= 500)
+            || (sz === "medium" && logW > 500 && logW <= 720)
+            || (sz === "large" && logW > 720)
+          ));
+          b.classList.toggle("active", active);
+        });
+      }
+      const syncBlankButtons = syncOverlayMenus;
+
+      function postOverlaySettings(patch, toastMsg) {
+        const bodyObj = (overlayToken && patch && typeof patch === "object")
+          ? Object.assign({ overlay_token: overlayToken }, patch)
+          : patch;
+        return fetchJson("/api/overlay/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyObj),
+        }, 4000)
+          .then((res) => {
+            if (res && res.needs_consent) {
+              pendingConsentAction = patch && patch.snap_another ? "snap_another" : "auto_blank";
+              consentModal.classList.add("open");
+              return res;
+            }
+            if (res && res.ok) {
+              applyOverlayPatch(res);
+              document.body.classList.toggle("click-through", Boolean(overlayState.click_through));
+              syncOverlayMenus();
+              if (res.hook_error) {
+                showToast(tr("toast.hook_error"));
+              } else if (toastMsg) {
+                showToast(toastMsg);
+              }
+            }
+            return res;
+          })
+          .catch(() => null);
+      }
+
+      function fetchOverlayState() {
+        return fetchJson("/api/overlay/state", {}, 3000)
+          .then((st) => {
+            if (st && typeof st.server_boot_id === "string" && st.server_boot_id) {
+              serverBootId = st.server_boot_id;
+            }
+            applyOverlayPatch(st || {});
+            document.body.classList.toggle("click-through", Boolean(st && st.click_through));
+            if (st && st.language) syncLanguageState(st.language, st.effective_language);
+            if (st && st.theme && !urlThemeOverride) styleState.theme = st.theme;
+            syncOverlayMenus();
+            applyUiTheme();
+          })
+          .catch(() => {});
+      }
+
+      function setQuickMenuOpen(open, notifyBackend = true) {
+        const wasOpen = quickMenu.classList.contains("open");
+        lastMenuToggleTs = performance.now();
+        quickMenu.classList.toggle("open", open);
+        document.body.classList.toggle("menu-open", open);
+        if (btnMenuMini) btnMenuMini.classList.toggle("on", open);
+        if (open) {
+          drawer.classList.remove("open");
+          document.body.classList.remove("drawer-open");
+          fetchJson("/api/overlay/state", {}, 3000).then((st) => {
+            if (applyOverlayPatch(st)) syncOverlayMenus();
+          }).catch(() => {});
+        }
+        if (notifyBackend && overlayState.available && wasOpen !== open) {
+          const seq = ++menuSeq;
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: Boolean(open), menu_seq: seq }),
+          }, 3000).catch(() => {});
+        }
+      }
+
+      window.addEventListener("pagehide", () => {
+        if (isOverlay && overlayState.available && navigator.sendBeacon) {
+          try {
+            const payload = JSON.stringify({ menu_open: false, menu_seq: ++menuSeq });
+            navigator.sendBeacon("/api/overlay/settings", new Blob([payload], { type: "application/json" }));
+            if (winDrag && dragMoved) {
+              const pDrag = JSON.stringify({ dx: pendDx, dy: pendDy, done: true, seq: ++dragSeq });
+              navigator.sendBeacon("/api/overlay/pos", new Blob([pDrag], { type: "application/json" }));
+            }
+            if (winResize) {
+              const pRes = JSON.stringify({ dw: pendDw, dh: pendDh, done: true, seq: ++resizeSeq });
+              navigator.sendBeacon("/api/overlay/size", new Blob([pRes], { type: "application/json" }));
+            }
+          } catch (_) {}
+        }
+      });
+
+      if (btnMenuMini) {
+        btnMenuMini.onclick = (e) => {
+          e.stopPropagation();
+          setQuickMenuOpen(!quickMenu.classList.contains("open"), true);
+        };
+      }
+      const btnCloseMenu = document.getElementById("btnCloseMenu");
+      if (btnCloseMenu) btnCloseMenu.onclick = () => setQuickMenuOpen(false, true);
+      if (qmUnpinTag) {
+        qmUnpinTag.onclick = () => postOverlaySettings({ unpin: true }, tr("toast.resumed"));
+      }
+      document.querySelectorAll("#quickMenu .qm-row[data-setting]").forEach((row) => {
+        row.onclick = () => {
+          const k = row.dataset.setting;
+          const nextVal = !Boolean(overlayState[k]);
+          let msg = "";
+          const patch = { [k]: nextVal };
+          if (k === "click_through" && nextVal) {
+            setQuickMenuOpen(false, false);
+            patch.menu_open = false;
+            patch.menu_seq = ++menuSeq;
+            msg = tr("toast.click_through");
+          } else if (k === "dodge_cursor" && nextVal) {
+            msg = tr("toast.dodge_on");
+          }
+          postOverlaySettings(patch, msg);
+        };
+      });
+      document.querySelectorAll("#quickMenu [data-size]").forEach((btn) => {
+        btn.onclick = () => {
+          const sz = btn.dataset.size;
+          if (sz === "auto") {
+            postOverlaySettings({ auto_fit_size: true }, tr("toast.autofit"));
+          } else {
+            postOverlaySettings({ size_preset: sz });
+          }
+        };
+      });
+      const qmSnapAnother = document.getElementById("qmSnapAnother");
+      if (qmSnapAnother) qmSnapAnother.onclick = () => postOverlaySettings({ snap_another: true }, tr("toast.jumping"));
+      const qmOpenPreview = document.getElementById("qmOpenPreview");
+      if (qmOpenPreview) qmOpenPreview.onclick = () => postOverlaySettings({ action: "open_preview" });
+      const qmOpenLogs = document.getElementById("qmOpenLogs");
+      if (qmOpenLogs) qmOpenLogs.onclick = () => postOverlaySettings({ action: "open_logs" });
+      const qmRevokeConsent = document.getElementById("qmRevokeConsent");
+      if (qmRevokeConsent) {
+        qmRevokeConsent.onclick = () => postOverlaySettings({ revoke_consent: true }, tr("toast.revoked"));
+      }
+      const qmExit = document.getElementById("qmExit");
+      if (qmExit) {
+        qmExit.onclick = () => {
+          fetchWithTimeout("/api/overlay/shutdown", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          }, 3000).catch(() => {});
+        };
+      }
+
+      // One-time dismissible micro control hint in Desktop Overlay (timer starts ONLY after onboarding card clears!)
+      const overlayMicroHint = document.getElementById("overlayMicroHint");
+      let microHintTimer = 0;
+      const dismissMicroHint = () => {
+        if (microHintTimer) { clearTimeout(microHintTimer); microHintTimer = 0; }
+        if (!overlayMicroHint) return;
+        overlayMicroHint.classList.remove("show");
+        try { localStorage.setItem("idlecrews_hint_dismissed", "1"); } catch (_) {}
+      };
+      if (overlayMicroHint && isOverlay && !isObs && qs.get("snapshot") !== "1") {
+        let alreadySeen = false;
+        try { alreadySeen = localStorage.getItem("idlecrews_hint_dismissed") === "1"; } catch (_) {}
+        if (!alreadySeen) {
+          overlayMicroHint.onclick = dismissMicroHint;
+          const checkStartMicroHint = setInterval(() => {
+            if (!lastSnap) return;
+            const cardShowing = Boolean(emptyStageCard && emptyStageCard.classList.contains("show"));
+            if (!cardShowing) {
+              clearInterval(checkStartMicroHint);
+              overlayMicroHint.classList.add("show");
+              microHintTimer = setTimeout(dismissMicroHint, 14000);
+            }
+          }, 500);
+        }
+      }
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (renameModal && renameModal.classList.contains("open")) {
+            closeRenameModal(false);
+          }
+          if (consentModal.classList.contains("open")) {
+            consentModal.classList.remove("open");
+            pendingConsentAction = "auto_blank";
+          }
+          if (quickMenu.classList.contains("open")) setQuickMenuOpen(false, true);
+          if (drawer.classList.contains("open")) {
+            drawer.classList.remove("open");
+            document.body.classList.remove("drawer-open");
+          }
+        }
+      });
+      document.addEventListener("pointerdown", (e) => {
+        if (quickMenu.classList.contains("open") && !quickMenu.contains(e.target) && e.target !== btnMenuMini) {
+          setQuickMenuOpen(false, true);
+        }
+      });
+
+      fetchOverlayState();
+      applyLanguageDOM();
+
+      // Report exact browser chrome height/width to Windows overlay so SetWindowRgn slices off 100% of titlebar/border!
+      let vpDebounceTimer = 0;
+      let initViewportAcked = false;
+      const overlayToken = (qs.get("ot") || "").trim();
+      if (isOverlay && overlayToken) {
+        const sendViewport = (isInit = false) => {
+          if (overlayStateLoaded && !overlayState.available) return;
+          const wantInit = Boolean(isInit || !initViewportAcked);
+          fetchWithTimeout("/api/overlay/viewport", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              outer_w: window.outerWidth,
+              inner_w: window.innerWidth,
+              outer_h: window.outerHeight,
+              inner_h: window.innerHeight,
+              dpr: window.devicePixelRatio || 1,
+              init: wantInit,
+              overlay_token: overlayToken,
+            }),
+          }, 3000).then((r) => {
+            if (r && r.ok && wantInit) initViewportAcked = true;
+          }).catch(() => {});
+        };
+        sendViewportFn = sendViewport;
+        const scheduleViewport = () => {
+          if (winResize) return;
+          if (vpDebounceTimer) clearTimeout(vpDebounceTimer);
+          vpDebounceTimer = setTimeout(() => {
+            vpDebounceTimer = 0;
+            if (!winResize) sendViewport(false);
+          }, 120);
+        };
+        sendViewport(true);
+        setTimeout(() => sendViewport(!initViewportAcked), 500);
+        setTimeout(() => { if (!initViewportAcked) sendViewport(true); }, 1800);
+        window.addEventListener("resize", scheduleViewport);
+        const watchDpr = () => {
+          if (!window.matchMedia) return;
+          const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+          const onDprChange = () => {
+            scheduleViewport();
+            watchDpr();
+          };
+          if (mq.addEventListener) mq.addEventListener("change", onDprChange, { once: true });
+          else if (mq.addListener) mq.addListener(onDprChange);
+        };
+        watchDpr();
+      }
+
+      function requestToggleAutoBlank() {
+        if (overlayStateLoaded && !overlayState.available) {
+          showToast(tr("toast.desktop_only"));
+          return;
+        }
+        if (overlayState.auto_blank && overlayState.user_placed) {
+          postOverlaySettings({ unpin: true }, tr("toast.resumed"));
+          return;
+        }
+        if (overlayState.auto_blank) {
+          fetchJson("/api/overlay/blank", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: false }),
+          }, 4000).then((res) => {
+            applyOverlayPatch(res);
+            syncOverlayMenus();
+          }).catch(() => {});
+          return;
+        }
+        if (!overlayState.consented) {
+          pendingConsentAction = "auto_blank";
+          consentModal.classList.add("open");
+          return;
+        }
+        fetchJson("/api/overlay/blank", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true, snap_now: true }),
+        }, 4000).then((res) => {
+          applyOverlayPatch(res);
+          syncOverlayMenus();
+        }).catch(() => {});
+      }
+
+      btnBlankTop.onclick = requestToggleAutoBlank;
+      btnBlankMini.onclick = requestToggleAutoBlank;
+      document.getElementById("btnConsentCancel").onclick = () => {
+        consentModal.classList.remove("open");
+        pendingConsentAction = "auto_blank";
+      };
+      document.getElementById("btnConsentAllow").onclick = () => {
+        consentModal.classList.remove("open");
+        const act = pendingConsentAction;
+        pendingConsentAction = "auto_blank";
+        const tokPatch = overlayToken ? { overlay_token: overlayToken } : {};
+        if (act === "snap_another") {
+          postOverlaySettings(Object.assign({ consent_granted: true, snap_another: true }, tokPatch), tr("toast.jumping"));
+          return;
+        }
+        fetchJson("/api/overlay/blank", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({ consent_granted: true, enabled: true, snap_now: true }, tokPatch)),
+        }, 4000).then((res) => {
+          applyOverlayPatch(res);
+          overlayState.consented = true;
+          syncBlankButtons();
+        }).catch(() => {});
+      };
+
+      // Keep overlay handles hugging tightly around the circular 3D disk rim (dirty-checked -> zero redundant DOM style writes!)
+      const overlayDock = document.getElementById("overlayDock");
+      const telemetryPillEl = document.getElementById("telemetryPill");
+      let lastHandleKey = "";
+      function syncOverlayHandlePositions() {
+        if (!isOverlay || isObs || document.hidden) return;
+        const b = stage.getDiskBounds ? stage.getDiskBounds() : null;
+        if (!b || !stage.width || !stage.height) return;
+        const W = stage.width, H = stage.height;
+        const clampPx = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+        const dockLeft = clampPx(b.left + 6, 8, Math.max(8, W - 210));
+        const dockTop = clampPx(b.top - 30, 8, Math.max(8, H - 56));
+        const qmLeft = clampPx(dockLeft, 8, Math.max(8, W - 314));
+        const qmTop = clampPx(dockTop + 28, 34, Math.max(34, H - 180));
+        const qmMaxH = Math.max(160, H - qmTop - 10);
+        const pillRight = clampPx(W - b.right + 6, 8, Math.max(8, W - 140));
+        const gripRight = clampPx(W - b.right - 2, 6, Math.max(6, W - 32));
+        const gripBot = clampPx(H - b.bottom - 2, 6, Math.max(6, H - 32));
+        const key = `${dockLeft},${dockTop},${qmLeft},${qmTop},${qmMaxH},${pillRight},${gripRight},${gripBot}`;
+        if (key === lastHandleKey) return;
+        lastHandleKey = key;
+        overlayDock.style.left = `${dockLeft}px`;
+        overlayDock.style.top = `${dockTop}px`;
+        quickMenu.style.left = `${qmLeft}px`;
+        quickMenu.style.top = `${qmTop}px`;
+        quickMenu.style.maxHeight = `${qmMaxH}px`;
+        telemetryPillEl.style.right = `${pillRight}px`;
+        telemetryPillEl.style.top = `${dockTop}px`;
+        drawer.style.right = `${pillRight}px`;
+        drawer.style.top = `${dockTop + 26}px`;
+        drawer.style.maxHeight = `${Math.max(160, H - dockTop - 38)}px`;
+        resizeGrip.style.right = `${gripRight}px`;
+        resizeGrip.style.bottom = `${gripBot}px`;
+      }
+      if (isOverlay) {
+        setInterval(syncOverlayHandlePositions, 250);
+        setTimeout(syncOverlayHandlePositions, 120);
+      }
+
+      // Silky Drag-to-Move + Quick Right-Click Menu (single-in-flight coalescing pump -> zero stuck drags or POST storms under 100% CPU!)
+      let winDrag = false, dragEl = null, dragBtn = -1, dragMoved = false, menuWasOpenOnRDown = false;
+      let startSX = 0, startSY = 0, lastSX = 0, lastSY = 0, dragSeq = 0;
+      let pendDx = 0, pendDy = 0, pendDragDone = false, dragInFlight = false;
+      const pumpWinDrag = () => {
+        if (dragInFlight || (overlayStateLoaded && !overlayState.available)) return;
+        if (pendDx === 0 && pendDy === 0 && !pendDragDone) return;
+        const dx = pendDx, dy = pendDy, done = pendDragDone;
+        pendDx = 0; pendDy = 0; pendDragDone = false;
+        dragInFlight = true;
+        dragSeq += 1;
+        fetchWithTimeout("/api/overlay/pos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(done ? { dx, dy, done: true, seq: dragSeq } : { dx, dy, seq: dragSeq }),
+        }, 2500).catch(() => {}).finally(() => {
+          dragInFlight = false;
+          if (pendDx !== 0 || pendDy !== 0 || pendDragDone) {
+            pumpWinDrag();
+          } else if (done && sendViewportFn) {
+            setTimeout(() => sendViewportFn(false), 90);
+          }
+        });
+      };
+
+      const beginWinDrag = (e, el) => {
+        if (el === dragHandle && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pendDragDone = false;
+        winDrag = true;
+        dragEl = el;
+        dragBtn = e.button;
+        dragMoved = (el === dragHandle);
+        menuWasOpenOnRDown = (e.button === 2 && el === canvas && quickMenu.classList.contains("open"));
+        if (menuWasOpenOnRDown || (el === dragHandle && quickMenu.classList.contains("open"))) {
+          setQuickMenuOpen(false, true);
+        }
+        startSX = lastSX = e.screenX;
+        startSY = lastSY = e.screenY;
+        if (dragMoved) document.body.classList.add("dragging-ui");
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      };
+      const moveWinDrag = (e) => {
+        if (!winDrag) return;
+        if (typeof e.buttons === "number" && e.buttons === 0) {
+          endWinDrag(true);
+          return;
+        }
+        if (!dragMoved) {
+          if (Math.hypot(e.screenX - startSX, e.screenY - startSY) < 5) return;
+          dragMoved = true;
+          document.body.classList.add("dragging-ui");
+        }
+        const dx = e.screenX - lastSX, dy = e.screenY - lastSY;
+        if (dx === 0 && dy === 0) return;
+        lastSX = e.screenX; lastSY = e.screenY;
+        pendDx += dx;
+        pendDy += dy;
+        pumpWinDrag();
+      };
+      const endWinDrag = (forceCancel = false) => {
+        if (!winDrag) return;
+        const wasQuickRightClick = (!forceCancel && dragBtn === 2 && dragEl === canvas && !dragMoved);
+        const didMove = dragMoved;
+        winDrag = false;
+        dragEl = null;
+        dragBtn = -1;
+        dragMoved = false;
+        document.body.classList.remove("dragging-ui");
+        if (wasQuickRightClick) {
+          if (!menuWasOpenOnRDown) setQuickMenuOpen(true, true);
+          menuWasOpenOnRDown = false;
+          return;
+        }
+        menuWasOpenOnRDown = false;
+        if (!didMove) return;
+        pendDragDone = true;
+        pumpWinDrag();
+      };
+      dragHandle.addEventListener("contextmenu", (e) => e.preventDefault());
+      dragHandle.addEventListener("pointerdown", (e) => beginWinDrag(e, dragHandle));
+      dragHandle.addEventListener("pointermove", moveWinDrag);
+      dragHandle.addEventListener("pointerup", () => endWinDrag(false));
+      dragHandle.addEventListener("pointercancel", () => endWinDrag(true));
+      dragHandle.addEventListener("lostpointercapture", () => endWinDrag(true));
+
+      if (isOverlay && !isObs) {
+        canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+        canvas.addEventListener("pointerdown", (e) => {
+          if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
+            beginWinDrag(e, canvas);
+          }
+        });
+        canvas.addEventListener("pointermove", moveWinDrag);
+        canvas.addEventListener("pointerup", () => endWinDrag(false));
+        canvas.addEventListener("pointercancel", () => endWinDrag(true));
+        canvas.addEventListener("lostpointercapture", () => endWinDrag(true));
+      }
+
+      // Corner Resize Grip (◢) hugging the disk rim (single-in-flight coalescing pump + lost-capture recovery!)
+      let winResize = false, rSX = 0, rSY = 0, resizeSeq = 0;
+      let pendDw = 0, pendDh = 0, pendResizeDone = false, resizeInFlight = false;
+      const pumpWinResize = () => {
+        if (resizeInFlight) return;
+        if (pendDw === 0 && pendDh === 0 && !pendResizeDone) return;
+        const dw = pendDw, dh = pendDh, done = pendResizeDone;
+        pendDw = 0; pendDh = 0; pendResizeDone = false;
+        resizeInFlight = true;
+        resizeSeq += 1;
+        fetchWithTimeout("/api/overlay/size", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(done ? { dw, dh, done: true, seq: resizeSeq } : { dw, dh, seq: resizeSeq }),
+        }, 2500).catch(() => {}).finally(() => {
+          resizeInFlight = false;
+          if (pendDw !== 0 || pendDh !== 0 || pendResizeDone) {
+            pumpWinResize();
+          } else if (done && sendViewportFn) {
+            setTimeout(() => sendViewportFn(false), 90);
+          }
+        });
+      };
+      resizeGrip.addEventListener("contextmenu", (e) => e.preventDefault());
+      resizeGrip.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pendResizeDone = false;
+        if (quickMenu.classList.contains("open")) setQuickMenuOpen(false, true);
+        winResize = true; rSX = e.screenX; rSY = e.screenY;
+        document.body.classList.add("dragging-ui");
+        try { resizeGrip.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      resizeGrip.addEventListener("pointermove", (e) => {
+        if (!winResize) return;
+        if (typeof e.buttons === "number" && e.buttons === 0) {
+          endWinResize();
+          return;
+        }
+        const dw = e.screenX - rSX, dh = e.screenY - rSY;
+        if (dw === 0 && dh === 0) return;
+        rSX = e.screenX; rSY = e.screenY;
+        pendDw += dw;
+        pendDh += dh;
+        pumpWinResize();
+      });
+      const endWinResize = () => {
+        if (!winResize) return;
+        winResize = false;
+        document.body.classList.remove("dragging-ui");
+        pendResizeDone = true;
+        pumpWinResize();
+      };
+      resizeGrip.addEventListener("pointerup", endWinResize);
+      resizeGrip.addEventListener("pointercancel", endWinResize);
+      resizeGrip.addEventListener("lostpointercapture", endWinResize);
+
+      const cancelActiveWinInteraction = () => {
+        if (winDrag) endWinDrag(true);
+        if (winResize) endWinResize();
+        if (stage.dragging) {
+          stage.dragging = false;
+          stage._downHitId = null;
+        }
+        stage.setExternalPointer(-999, -999, false);
+      };
+      window.addEventListener("blur", cancelActiveWinInteraction);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) cancelActiveWinInteraction();
+      });
+    })();
+  </script>
+</body>
+</html>

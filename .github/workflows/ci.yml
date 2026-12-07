@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-python-and-js:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Compile-check all Python files
+        run: |
+          python -c "import pathlib, py_compile; files = list(pathlib.Path('src').rglob('*.py')) + list(pathlib.Path('examples').rglob('*.py')) + list(pathlib.Path('scripts').rglob('*.py')) + list(pathlib.Path('tests').rglob('*.py')) + list(pathlib.Path('packaging').rglob('*.py')); [py_compile.compile(str(p), doraise=True) for p in files]; print(f'Compiled {len(files)} Python files')"
+
+      - name: Syntax-check UI JavaScript (fail-fast across all OSes)
+        run: |
+          python -c "import subprocess; files = ['ui/i18n.js', 'ui/engine3d.js', 'ui/demo_static_shim.js', 'ui/stage/primitives.js', 'ui/stage/world_scenery.js', 'ui/stage/holo_fx.js', 'ui/stage/crew_poses.js', 'ui/stage/crew_renderer.js', 'ui/stage/labels_ui.js']; [subprocess.run(['node', '--check', f], check=True) for f in files]; print(f'Checked {len(files)} JS files')"
+
+      - name: Validate macOS & Linux shell launchers (syntax + LF hygiene)
+        if: runner.os != 'Windows'
+        run: |
+          bash -n Start_Mac.command
+          bash -n Start_Linux.sh
+          python -c "from pathlib import Path; [(_ for _ in ()).throw(AssertionError(f'CR in {f}')) if b'\r' in Path(f).read_bytes() else None for f in ('Start_Mac.command', 'Start_Linux.sh')]; print('LF hygiene OK')"
+
+      - name: Run unit tests (zero third-party core deps)
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Live server boot & HTTP smoke test (all OSes)
+        env:
+          PYTHONPATH: src
+        run: |
+          python -c "
+          import json, os, subprocess, sys, tempfile, time, urllib.request
+          env = os.environ.copy()
+          env['PYTHONPATH'] = 'src'
+          env['IDLECREWS_DATA_DIR'] = tempfile.mkdtemp(prefix='ic_ci_')
+          proc = subprocess.Popen(
+              [sys.executable, '-m', 'idlecrews', '--mode', 'demo', '--no-browser', '--port', '47839'],
+              env=env,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+          )
+          try:
+              ready = False
+              for _ in range(40):
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:47839/api/state', timeout=1.0) as r:
+                          data = json.loads(r.read().decode('utf-8'))
+                          assert r.status == 200 and len(data.get('crews', [])) >= 3
+                          ready = True
+                          break
+                  except Exception:
+                      time.sleep(0.25)
+              assert ready, 'Server failed to boot cleanly on 127.0.0.1:47839'
+              with urllib.request.urlopen('http://127.0.0.1:47839/', timeout=2.0) as r:
+                  html = r.read().decode('utf-8')
+                  assert r.status == 200 and 'IdleCrews' in html
+              with urllib.request.urlopen('http://127.0.0.1:47839/api/detected-tools', timeout=2.0) as r:
+                  tools = json.loads(r.read().decode('utf-8'))
+                  assert r.status == 200 and tools.get('ok') is True
+              print('Live HTTP smoke test PASSED on', sys.platform)
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          "
+
+      - name: Verify clean source ZIP build
+        run: python scripts/build_release_zip.py --verify
+
+      - name: Verify static Web Demo build
+        run: python scripts/build_web_demo.py --verify

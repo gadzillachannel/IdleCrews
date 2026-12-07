@@ -1,0 +1,7 @@
+# IdleCrews Optional Windows Overlay Dependencies
+# Core browser preview mode (Windows / macOS / Linux) requires ZERO third-party packages (pure Python stdlib!).
+# Install these ONLY for Windows frameless transparent desktop overlay + System Tray + Auto-Park:
+pystray>=0.19.5; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"
+Pillow>=10.0.0; sys_platform == "win32"
+psutil>=5.9.0; sys_platform == "win32"

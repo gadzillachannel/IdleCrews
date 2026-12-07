@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""CLI entrypoint: python -m idlecrews [--mode live|demo] [--overlay] [--port 47821] [--no-browser] [--debug]."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import site
+import sys
+import threading
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import Optional
+
+from idlecrews import __version__
+from idlecrews.i18n import tr as _i18n_tr
+from idlecrews.paths import get_bundle_root, get_repo_root, is_frozen, set_debug_logging
+from idlecrews.server import IdleCrewsServer
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _safe_print(msg: str, stream=None) -> None:
+    target = sys.stdout if stream is None else stream
+    if target is None:
+        return
+    try:
+        print(msg, file=target)
+    except UnicodeEncodeError:
+        enc = getattr(target, "encoding", None) or "ascii"
+        try:
+            print(msg.encode(enc, errors="replace").decode(enc, errors="replace"), file=target)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _win_alert(title: str, text: str) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x00000030)  # MB_ICONWARNING
+    except Exception:
+        pass
+
+
+def _format_browser_url(bind_host: str, port: int) -> str:
+    url_host = bind_host.strip("[]")
+    if url_host in ("0.0.0.0", "*"):
+        url_host = "127.0.0.1"
+    elif url_host == "::":
+        url_host = "::1"
+    url_host_fmt = f"[{url_host}]" if ":" in url_host else url_host
+    return f"http://{url_host_fmt}:{port}/"
+
+
+def _is_idlecrews_running_on(bind_host: str, port: int) -> bool:
+    url = _format_browser_url(bind_host, port).rstrip("/") + "/api/style"
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=0.6) as resp:
+            if getattr(resp, "status", 0) == 200:
+                body = resp.read(512).decode("utf-8", errors="ignore")
+                return "avatar_theme" in body
+    except Exception:
+        pass
+    return False
+
+
+def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str) -> int:
+    import importlib.util
+
+    bundle_root = get_bundle_root()
+    candidates = [
+        repo_root / "examples" / script_name,
+        bundle_root / "examples" / script_name,
+        Path.cwd() / "examples" / script_name,
+    ]
+    script_path: Optional[Path] = next((p for p in candidates if p.is_file()), None)
+    if script_path is None:
+        _safe_print(f"Could not locate examples/{script_name} from {repo_root}", sys.stderr)
+        return 1
+    spec = importlib.util.spec_from_file_location("_idlecrews_hook_cli", str(script_path))
+    if spec is None or spec.loader is None:
+        return 1
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return int(mod.main([action_flag]))
+
+
+def main(argv=None) -> int:
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    parser = argparse.ArgumentParser(
+        prog="idlecrews",
+        description="IdleCrews 3D mini-crews desktop companion & overlay (0 AI tokens)",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"IdleCrews {__version__}")
+    parser.add_argument("--mode", choices=["live", "demo"], default=None, help="Initial feed mode (defaults to last saved or live)")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (loopback only by default)")
+    parser.add_argument("--allow-lan", action="store_true", help="Allow binding to non-loopback interfaces (trusted LAN only)")
+    parser.add_argument("--port", type=int, default=47821, help="HTTP port")
+    parser.add_argument("--overlay", action="store_true", help="Launch frameless transparent Windows overlay + tray")
+    parser.add_argument("--preview", action="store_true", help="Launch in web browser preview instead of desktop overlay")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--debug", action="store_true", help="Enable verbose local JSONL debug logs")
+    parser.add_argument("--install-claude-hook", action="store_true", help="Install optional fast fail-open Claude Code hook")
+    parser.add_argument("--uninstall-claude-hook", action="store_true", help="Remove IdleCrews hook from ~/.claude/settings.json")
+    parser.add_argument("--install-cursor-hook", action="store_true", help="Install safe fail-open Cursor IDE hook (~/.cursor/hooks.json)")
+    parser.add_argument("--uninstall-cursor-hook", action="store_true", help="Remove IdleCrews hook from ~/.cursor/hooks.json")
+    args = parser.parse_args(argv)
+
+    repo_root = get_repo_root()
+    bundle_root = get_bundle_root()
+    if args.install_claude_hook:
+        return _run_hook_installer(repo_root, "claude_code_hook.py", "--install")
+    if args.uninstall_claude_hook:
+        return _run_hook_installer(repo_root, "claude_code_hook.py", "--uninstall")
+    if args.install_cursor_hook:
+        return _run_hook_installer(repo_root, "cursor_hook.py", "--install")
+    if args.uninstall_cursor_hook:
+        return _run_hook_installer(repo_root, "cursor_hook.py", "--uninstall")
+
+    if args.debug:
+        set_debug_logging(True)
+
+    bind_host = (args.host or "127.0.0.1").strip().strip("[]")
+    if bind_host.lower() not in _LOOPBACK_HOSTS and not args.allow_lan:
+        _safe_print(
+            f"Refusing to bind non-loopback host '{bind_host}' without --allow-lan (IdleCrews is local-only by default).",
+            sys.stderr,
+        )
+        return 2
+
+    ui_candidates = [
+        bundle_root / "ui",
+        repo_root / "ui",
+        Path(sys.prefix) / "share" / "idlecrews" / "ui",
+        Path(__file__).resolve().parent / "ui",
+    ]
+    user_base = getattr(site, "USER_BASE", None)
+    if user_base:
+        ui_candidates.insert(3, Path(user_base) / "share" / "idlecrews" / "ui")
+    ui_dir = next((p for p in ui_candidates if (p / "index.html").is_file()), ui_candidates[0])
+    if not ui_dir.exists():
+        _safe_print(f"UI directory missing: {ui_dir}", sys.stderr)
+        return 1
+
+    initial_mode = args.mode or "live"
+    respect_saved = args.mode is None
+
+    # Double-clicking the standalone Windows IdleCrews.exe launches Desktop Overlay automatically
+    # unless the user explicitly requested --preview or --no-browser!
+    launch_overlay = bool(
+        args.overlay
+        or (is_frozen() and sys.platform == "win32" and not args.preview and not args.no_browser)
+    )
+    if launch_overlay:
+        if sys.platform == "win32":
+            try:
+                from idlecrews.overlay_win import WindowsOverlayApp
+            except ImportError as exc:
+                mod_name = str(exc.name or exc)
+                msg = _i18n_tr("auto", "missing_deps_msg").format(mod=mod_name)
+                title = _i18n_tr("auto", "missing_deps_title")
+                _safe_print(msg, sys.stderr)
+                _win_alert(title, msg)
+                return 1
+            return WindowsOverlayApp(
+                ui_dir=ui_dir,
+                host=bind_host,
+                port=args.port,
+                initial_mode=initial_mode,
+                respect_saved_mode=respect_saved,
+            ).run()
+        else:
+            _safe_print("Note: --overlay is Windows-only; starting cross-platform browser preview instead.", sys.stderr)
+
+    is_ssh = bool(os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION"))
+    is_headless_linux = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+    def _open_browser_safe(target_url: str) -> None:
+        try:
+            webbrowser.open(target_url)
+        except Exception:
+            pass
+
+    # Try requested port; if IdleCrews is ALREADY running there, open the existing browser URL cleanly!
+    # If another unrelated app holds the port, fall back smoothly to port+1..port+8!
+    chosen_port = args.port
+    server: Optional[IdleCrewsServer] = None
+    last_err: Optional[OSError] = None
+    for offset in range(9):
+        cand_port = args.port + offset
+        if cand_port > 65535:
+            break
+        if offset == 0 and _is_idlecrews_running_on(bind_host, cand_port):
+            existing_url = _format_browser_url(bind_host, cand_port)
+            _safe_print(f"IdleCrews is already running at {existing_url}")
+            if not args.no_browser and not is_headless_linux and not is_ssh:
+                _open_browser_safe(existing_url)
+            return 0
+        cand_srv = IdleCrewsServer(
+            ui_dir=ui_dir,
+            host=bind_host,
+            port=cand_port,
+            initial_mode=initial_mode,
+            respect_saved_mode=respect_saved,
+        )
+        chosen_port = cand_port
+        url = _format_browser_url(bind_host, chosen_port)
+
+        def _on_bound() -> None:
+            _safe_print(f"IdleCrews running at {url} (mode={cand_srv.engine.mode}, 0 AI tokens)")
+            _safe_print("Press Ctrl+C to stop.")
+            if not args.no_browser and not is_headless_linux and not is_ssh:
+                t = threading.Timer(0.3, lambda: _open_browser_safe(url))
+                t.daemon = True
+                t.start()
+
+        def _handle_sigterm(_signum, _frame) -> None:
+            threading.Thread(target=cand_srv.stop, daemon=True).start()
+
+        if hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, _handle_sigterm)
+            except Exception:
+                pass
+
+        try:
+            server = cand_srv
+            cand_srv.serve_forever(on_bound=_on_bound)
+            return 0
+        except OSError as exc:
+            last_err = exc
+            if offset == 0 and _is_idlecrews_running_on(bind_host, cand_port):
+                existing_url = _format_browser_url(bind_host, cand_port)
+                _safe_print(f"IdleCrews is already running at {existing_url}")
+                if not args.no_browser and not is_headless_linux and not is_ssh:
+                    _open_browser_safe(existing_url)
+                return 0
+            continue
+        except KeyboardInterrupt:
+            _safe_print("\nIdleCrews stopped.")
+            return 0
+
+    _safe_print(
+        f"Could not bind {bind_host}:{args.port}-{chosen_port} ({last_err}). Close conflicting apps and try again.",
+        sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

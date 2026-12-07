@@ -1,0 +1,146 @@
+name: Release Build (Source ZIP + Windows EXE & Installer)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-artifacts:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.read_ver.outputs.version }}
+      unsigned-artifact-id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Read package version
+        id: read_ver
+        run: |
+          $ver = python -c "import sys; sys.path.insert(0, 'src'); import idlecrews; print(idlecrews.__version__)"
+          if ($LASTEXITCODE -ne 0 -or -not $ver) { exit 1 }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install Windows packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pip install -r requirements.txt "pyinstaller>=6.11.1,<7"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit tests before packaging
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Build cross-platform source ZIP
+        run: python scripts/build_release_zip.py --out "dist/IdleCrews-v${{ steps.read_ver.outputs.version }}-source.zip" --verify
+
+      - name: Build standalone Windows EXE, Portable ZIP & Inno Setup Installer
+        run: python scripts/build_windows_exe.py
+
+      - name: Smoke-test frozen IdleCrews.exe (headless server + HTTP check)
+        run: |
+          python -c "
+          import json, os, subprocess, tempfile, time, urllib.request
+          env = os.environ.copy()
+          env['IDLECREWS_DATA_DIR'] = tempfile.mkdtemp(prefix='ic_exe_ci_')
+          proc = subprocess.Popen(
+              ['dist/IdleCrews/IdleCrews.exe', '--mode', 'demo', '--no-browser', '--port', '47841'],
+              env=env,
+          )
+          try:
+              ok = False
+              for _ in range(45):
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:47841/api/state', timeout=1.0) as r:
+                          st = json.loads(r.read().decode('utf-8'))
+                          assert r.status == 200 and len(st.get('crews', [])) >= 3
+                          ok = True
+                          break
+                  except Exception:
+                      time.sleep(0.25)
+              assert ok, 'Frozen IdleCrews.exe did not respond on :47841'
+              print('Frozen IdleCrews.exe smoke test PASSED!')
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          "
+
+      - name: Upload unsigned release bundle (also input to SignPath Foundation)
+        id: upload_unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: idlecrews-release-artifacts
+          path: |
+            dist/IdleCrews-v*-source.zip
+            dist/IdleCrews-v*-windows-portable.zip
+            dist/IdleCrews-v*-windows-setup.exe
+            dist/SHA256SUMS.txt
+
+  # Optional free Open-Source Code Signing via SignPath Foundation.
+  # Configure your SignPath Artifact Configuration to extract & sign both IdleCrews.exe
+  # inside IdleCrews-v*-windows-portable.zip AND IdleCrews-v*-windows-setup.exe.
+  # Activates automatically once SignPath Foundation approves the repository and you set:
+  #   Variables: SIGNPATH_ENABLED=true, SIGNPATH_ORG_ID, SIGNPATH_PROJECT_SLUG
+  #   Secret:    SIGNPATH_API_TOKEN
+  sign-with-signpath:
+    needs: build-artifacts
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ENABLED == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Submit signing request to SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: "release-signing"
+          github-artifact-id: ${{ needs.build-artifacts.outputs.unsigned-artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed_dist
+
+      - name: Upload signed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: idlecrews-signed-artifacts
+          path: signed_dist/*
+
+  publish-github-release:
+    needs: [build-artifacts, sign-with-signpath]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-artifacts.result == 'success' && (needs.sign-with-signpath.result == 'success' || needs.sign-with-signpath.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts (signed when SignPath enabled, else unsigned)
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign-with-signpath.result == 'success' && 'idlecrews-signed-artifacts' || 'idlecrews-release-artifacts' }}
+          path: release_files
+
+      - name: Recompute SHA256SUMS.txt for published binaries
+        run: |
+          cd release_files
+          rm -f SHA256SUMS.txt
+          sha256sum *.zip *.exe 2>/dev/null > SHA256SUMS.txt || true
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release_files/*

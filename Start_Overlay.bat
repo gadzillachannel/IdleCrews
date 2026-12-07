@@ -1,0 +1,103 @@
+@echo off
+setlocal EnableExtensions
+pushd "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONPATH=%CD%\src"
+
+rem 0. Guard against double-clicking directly inside an unextracted ZIP preview!
+if not exist "%CD%\src\idlecrews\__init__.py" goto :unextracted_zip
+
+rem 1. Locate Python 3.8+ (supports default python.org install via py.exe OR python on PATH)
+set "PY_CMD="
+where py >nul 2>&1
+if not errorlevel 1 (
+  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+  if not errorlevel 1 set "PY_CMD=py -3"
+)
+if not defined PY_CMD (
+  where python >nul 2>&1
+  if not errorlevel 1 (
+    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+    if not errorlevel 1 set "PY_CMD=python"
+  )
+)
+if not defined PY_CMD goto :no_python
+
+rem 2. Fast path A: dedicated IdleCrews local venv already bootstrapped
+set "VENV_DIR=%LOCALAPPDATA%\IdleCrews\.venv"
+set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+set "VENV_PYW=%VENV_DIR%\Scripts\pythonw.exe"
+if exist "%VENV_PY%" (
+  "%VENV_PY%" -c "import pystray, win32gui, PIL, psutil" >nul 2>&1
+  if not errorlevel 1 goto :launch_venv_py
+)
+
+rem 3. Fast path B: system Python already has optional Windows overlay packages installed
+%PY_CMD% -c "import pystray, win32gui, PIL, psutil" >nul 2>&1
+if not errorlevel 1 goto :launch_sys_py
+
+rem 4. First-run automatic setup into %LOCALAPPDATA%\IdleCrews\.venv (works even inside Program Files!)
+echo.
+echo [IdleCrews] First-time Windows Overlay setup...
+echo Installing lightweight dependencies (pystray, pywin32, Pillow, psutil) into:
+echo   %VENV_DIR%
+echo.
+if not exist "%LOCALAPPDATA%\IdleCrews" mkdir "%LOCALAPPDATA%\IdleCrews"
+%PY_CMD% -m venv "%VENV_DIR%"
+if errorlevel 1 goto :setup_failed
+"%VENV_PY%" -m pip install --disable-pip-version-check --retries 2 --timeout 15 -r "%CD%\requirements.txt"
+if errorlevel 1 goto :setup_failed
+
+echo.
+echo [IdleCrews] Setup complete! Launching transparent desktop overlay...
+goto :launch_venv_py
+
+:launch_venv_py
+if exist "%VENV_PYW%" (
+  start "" /b "%VENV_PYW%" -m idlecrews --overlay %*
+) else (
+  start "" /b "%VENV_PY%" -m idlecrews --overlay %*
+)
+popd
+exit /b 0
+
+:launch_sys_py
+rem Launch pythonw.exe directly via Python subprocess (UTF-8 safe for Thai/CJK usernames AND py -3 safe!)
+%PY_CMD% -c "import os,subprocess,sys; d=os.path.dirname(sys.executable); pw=os.path.join(d,'pythonw.exe'); exe=pw if os.path.exists(pw) else sys.executable; subprocess.Popen([exe,'-m','idlecrews','--overlay']+sys.argv[1:], creationflags=0x08000000|0x00000008, close_fds=True)" %*
+popd
+exit /b 0
+
+:unextracted_zip
+echo.
+echo ====================================================================
+echo  [IdleCrews] Please EXTRACT the ZIP folder first!
+echo  Right-click IdleCrews-v1.0.0.zip -^> Extract All...
+echo  Then open the extracted folder and double-click Start_Overlay.bat
+echo ====================================================================
+echo.
+pause
+popd
+exit /b 1
+
+:no_python
+echo.
+echo ====================================================================
+echo  IdleCrews requires Python 3.8 or newer (free from python.org).
+echo  During installation, CHECK "Add python.exe to PATH", then re-run.
+echo  Download URL: https://www.python.org/downloads/
+echo ====================================================================
+echo.
+set /p "OPEN_DL=Open the Python download page in your browser now? [Y/N]: "
+if /i "%OPEN_DL%"=="Y" start "" "https://www.python.org/downloads/"
+popd
+exit /b 1
+
+:setup_failed
+echo.
+echo [IdleCrews] Could not install Windows overlay packages (offline or blocked pip).
+echo Launching Zero-Install Browser Preview mode instead (requires 0 extra packages)...
+echo.
+%PY_CMD% -m idlecrews %*
+pause
+popd
+exit /b 1
