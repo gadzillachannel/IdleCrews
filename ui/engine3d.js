@@ -319,30 +319,219 @@
       v.carrying = null;
     }
 
-    _buildLoungeApproachWaypoints(v, lh) {
-      // Approach the front of our plush armchair first when coming from behind so crews NEVER walk through their own backrest,
-      // AND keep wp0 strictly clear of the solid oak lounge coffee table (Slot 0 nudges cleanly around the table flank!)
-      const fwdX = Math.sin(lh.facing), fwdZ = Math.cos(lh.facing);
-      const relDot = (v.x - lh.x) * fwdX + (v.z - lh.z) * fwdZ;
-      if (relDot < 0.22 && Math.hypot(v.x - lh.x, v.z - lh.z) > 0.55) {
-        let fx = lh.x + fwdX * 0.58;
-        let fz = lh.z + fwdZ * 0.58;
-        const tbl = this.loungeTablePos;
-        if (tbl && Math.hypot(fx - tbl.x, fz - tbl.z) < 0.72) {
-          // Nudge laterally to the nearer open flank beside the coffee table (zero table clipping on Slot 0!)
-          const sideSign = (v.x >= lh.x) ? 1 : -1;
-          fx = lh.x + sideSign * 0.76;
-          fz = lh.z + 0.44;
-        }
-        const maxR = Math.max(1.4, this.floorR - 0.25);
-        const fr = Math.hypot(fx, fz);
-        if (fr > maxR) {
-          fx = (fx / fr) * maxR;
-          fz = (fz / fr) * maxR;
-        }
-        return [{ x: fx, z: fz }, { x: lh.x, z: lh.z }];
+    _segHitsCircle(ax, az, bx, bz, cx, cz, r) {
+      const dx = bx - ax, dz = bz - az;
+      const l2 = dx * dx + dz * dz;
+      if (l2 < 1e-6) return Math.hypot(ax - cx, az - cz) < r;
+      const t = clamp(((cx - ax) * dx + (cz - az) * dz) / l2, 0, 1);
+      const px = ax + t * dx, pz = az + t * dz;
+      return Math.hypot(px - cx, pz - cz) < r;
+    }
+
+    _clampStagePoint(x, z, margin = 0.22) {
+      const lim = Math.max(1.4, this.floorR - margin);
+      const r = Math.hypot(x, z);
+      if (r > lim && r > 1e-6) {
+        return { x: (x / r) * lim, z: (z / r) * lim };
       }
-      return [{ x: lh.x, z: lh.z }];
+      return { x, z };
+    }
+
+    _collectLoungeObstacles(excludeId = null, crewR = 0.25) {
+      const obs = [];
+      const anyLounge = (this.loungeZoneReveal || 0) > 0.15 || this.crews.some((oc) => {
+        if (oc.is_subagent || oc.id === excludeId) return false;
+        const ov = this.visuals.get(oc.id);
+        return ov && (ov.inLounge || (ov.loungeReveal || 0) > 0.22);
+      });
+      if (anyLounge && this.loungeTablePos) {
+        obs.push({ x: this.loungeTablePos.x, z: this.loungeTablePos.z, r: 0.33 + crewR, isTable: true });
+      }
+      for (const oc of this.crews) {
+        if (oc.is_subagent || oc.id === excludeId) continue;
+        const ov = this.visuals.get(oc.id);
+        if (!ov || (!ov.inLounge && (ov.loungeReveal || 0) <= 0.22)) continue;
+        const olh = this._getLoungeSpot(oc);
+        obs.push({ x: olh.x, z: olh.z, r: 0.34 + crewR, isTable: false });
+      }
+      return obs;
+    }
+
+    _scanLoungeSideBounds(side, excludeId = null) {
+      const zBase = this.loungeZBase || (this.floorR * (this.floorR >= 4.6 ? 0.445 : 0.485));
+      let backOuterX = 0;
+      let frontOuterOcc = false;
+      for (const oc of this.crews) {
+        if (oc.is_subagent || oc.id === excludeId) continue;
+        const ov = this.visuals.get(oc.id);
+        if (!ov || (!ov.inLounge && (ov.loungeReveal || 0) <= 0.22)) continue;
+        const olh = this._getLoungeSpot(oc);
+        if (olh.x * side > 0.2) {
+          if (olh.z < zBase + 0.9) {
+            backOuterX = Math.max(backOuterX, Math.abs(olh.x));
+          } else if (Math.abs(olh.x) > 1.6) {
+            frontOuterOcc = true;
+          }
+        }
+      }
+      return { zBase, backOuterX, frontOuterOcc };
+    }
+
+    _buildLoungeApproachWaypoints(v, lh, crewId = null) {
+      // Approach our armchair from the FRONT without ever clipping backrests, coffee table, or crowded lounge rows!
+      // When other lounge chairs block the straight line, walk gracefully around the outer flank & front promenade.
+      const fwdX = Math.sin(lh.facing), fwdZ = Math.cos(lh.facing);
+      const crewR = 0.25;
+      const obs = this._collectLoungeObstacles(crewId, crewR);
+      let fx = lh.x + fwdX * 0.56;
+      let fz = lh.z + fwdZ * 0.56;
+      const tbl = this.loungeTablePos;
+      const tRad = 0.33 + crewR;
+      if (tbl && Math.hypot(fx - tbl.x, fz - tbl.z) < tRad + 0.08) {
+        const side0 = (lh.x > 0.05 || (Math.abs(lh.x) <= 0.05 && v.x >= 0)) ? 1 : -1;
+        fx = lh.x + side0 * 0.66;
+        fz = lh.z + 0.52;
+      }
+      const fp = this._clampStagePoint(fx, fz, 0.22);
+      fx = fp.x; fz = fp.z;
+
+      const relDot = (v.x - lh.x) * fwdX + (v.z - lh.z) * fwdZ;
+      const needFront = relDot < 0.22 && Math.hypot(v.x - lh.x, v.z - lh.z) > 0.55;
+      const blockedToFront = obs.some((o) => this._segHitsCircle(v.x, v.z, fx, fz, o.x, o.z, o.r + 0.04));
+      if (!needFront && !blockedToFront) {
+        return [{ x: lh.x, z: lh.z }];
+      }
+
+      const wps = [];
+      if (blockedToFront) {
+        const side = Math.abs(lh.x) > 0.25 ? (lh.x < 0 ? -1 : 1) : (v.x < 0 ? -1 : 1);
+        const { zBase, backOuterX, frontOuterOcc } = this._scanLoungeSideBounds(side, crewId);
+        const sRad = 0.34 + crewR;
+        const flank = this._clampStagePoint(
+          side * Math.min(Math.max(1.85, backOuterX + sRad + 0.24), this.floorR * 0.62),
+          zBase + 0.30,
+          0.24
+        );
+        if (v.z < zBase + 0.45) {
+          wps.push(flank);
+        }
+        const isFrontRow = lh.z > zBase + 0.95;
+        const promR = Math.max(1.6, this.floorR - 0.34);
+        if (isFrontRow) {
+          if (frontOuterOcc) {
+            wps.push({ x: Math.sin(side * 0.62) * promR, z: Math.cos(side * 0.62) * promR });
+            if (Math.abs(lh.x) < 1.6) {
+              wps.push({ x: Math.sin(side * 0.34) * promR, z: Math.cos(side * 0.34) * promR });
+            }
+          } else {
+            wps.push(this._clampStagePoint(side * Math.max(2.35, Math.abs(lh.x) + 0.85), lh.z + 0.42, 0.24));
+          }
+        } else if (obs.some((o) => this._segHitsCircle(flank.x, flank.z, fx, fz, o.x, o.z, o.r))) {
+          if (frontOuterOcc) {
+            // Outer front seat blocks side aisle -> promenade around front rim & step through wide central doorway beside coffee table!
+            wps.push({ x: Math.sin(side * 0.62) * promR, z: Math.cos(side * 0.62) * promR });
+            wps.push({ x: Math.sin(side * 0.20) * promR, z: Math.cos(side * 0.20) * promR });
+            wps.push({ x: side * 0.64, z: zBase + 1.18 });
+            if (Math.abs(lh.x) > 1.3) {
+              wps.push({ x: side * 1.15, z: zBase + 0.88 });
+            }
+          } else {
+            wps.push(this._clampStagePoint(side * (backOuterX + 0.55), zBase + 0.96, 0.26));
+            if (Math.abs(lh.x) < 0.25) {
+              wps.push({ x: side * 0.72, z: zBase + 0.68 });
+            }
+          }
+        }
+      }
+      wps.push({ x: fx, z: fz });
+      wps.push({ x: lh.x, z: lh.z });
+      return wps;
+    }
+
+    _buildLoungeExitWaypoints(v, dest, crewId = null, crewR = 0.25) {
+      const obs = this._collectLoungeObstacles(crewId, crewR);
+      if (!obs.length || !obs.some((o) => this._segHitsCircle(v.x, v.z, dest.x, dest.z, o.x, o.z, o.r + 0.04))) {
+        return [{ x: dest.x, z: dest.z }];
+      }
+      const zBase = this.loungeZBase || (this.floorR * (this.floorR >= 4.6 ? 0.445 : 0.485));
+      const startInLounge = v.z > zBase - 0.35 && Math.abs(v.x) < 3.1;
+      const endInLounge = dest.z > zBase - 0.15 && Math.abs(dest.x) < 3.1;
+      const promR = Math.max(1.6, this.floorR - 0.34);
+      const sRad = 0.34 + crewR;
+
+      if (startInLounge && !endInLounge) {
+        // Exiting the lounge back toward HUB / Work Island / Huddle: step out front & curve cleanly around outer flank!
+        const side = Math.abs(v.x) > 0.25 ? (v.x < 0 ? -1 : 1) : (dest.x < 0 ? -1 : 1);
+        const { backOuterX, frontOuterOcc } = this._scanLoungeSideBounds(side, crewId);
+        const flank = this._clampStagePoint(
+          side * Math.min(Math.max(1.85, backOuterX + sRad + 0.24), this.floorR * 0.62),
+          zBase + 0.30,
+          0.24
+        );
+        const wps = [];
+        const isFrontRow = v.z > zBase + 0.95;
+        if (isFrontRow) {
+          const sf = Number.isFinite(v.facing) ? v.facing : (-side * 0.36);
+          wps.push(this._clampStagePoint(v.x + Math.sin(sf) * 0.56, v.z + Math.cos(sf) * 0.56, 0.22));
+          if (frontOuterOcc) {
+            if (Math.abs(v.x) < 1.6) {
+              wps.push({ x: Math.sin(side * 0.34) * promR, z: Math.cos(side * 0.34) * promR });
+            }
+            wps.push({ x: Math.sin(side * 0.62) * promR, z: Math.cos(side * 0.62) * promR });
+          } else {
+            wps.push(this._clampStagePoint(side * Math.max(2.35, Math.abs(v.x) + 0.85), v.z + 0.42, 0.24));
+          }
+        } else if (obs.some((o) => this._segHitsCircle(v.x, v.z, flank.x, flank.z, o.x, o.z, o.r))) {
+          if (frontOuterOcc) {
+            if (Math.abs(v.x) > 1.3) {
+              wps.push({ x: side * 1.15, z: zBase + 0.88 });
+            }
+            wps.push({ x: side * 0.64, z: zBase + 1.18 });
+            wps.push({ x: Math.sin(side * 0.20) * promR, z: Math.cos(side * 0.20) * promR });
+            wps.push({ x: Math.sin(side * 0.62) * promR, z: Math.cos(side * 0.62) * promR });
+          } else {
+            if (Math.abs(v.x) < 0.25) {
+              wps.push({ x: side * 0.72, z: zBase + 0.68 });
+            }
+            wps.push(this._clampStagePoint(side * (backOuterX + 0.55), zBase + 0.96, 0.26));
+          }
+        }
+        wps.push(flank);
+        wps.push({ x: dest.x, z: dest.z });
+        return wps;
+      }
+
+      if (!startInLounge && endInLounge) {
+        // Approaching a lounging teammate from behind: curve around outer flank & front promenade to greet face-to-face!
+        const side = Math.abs(dest.x) > 0.25 ? (dest.x < 0 ? -1 : 1) : (v.x < 0 ? -1 : 1);
+        const { backOuterX, frontOuterOcc } = this._scanLoungeSideBounds(side, crewId);
+        const flank = this._clampStagePoint(
+          side * Math.min(Math.max(1.85, backOuterX + sRad + 0.24), this.floorR * 0.62),
+          zBase + 0.30,
+          0.24
+        );
+        const wps = [flank];
+        if (dest.z > zBase + 0.95 || frontOuterOcc) {
+          wps.push({ x: Math.sin(side * 0.62) * promR, z: Math.cos(side * 0.62) * promR });
+          if (Math.abs(dest.x) < 1.6) {
+            wps.push({ x: Math.sin(side * 0.34) * promR, z: Math.cos(side * 0.34) * promR });
+          }
+        }
+        wps.push({ x: dest.x, z: dest.z });
+        return wps;
+      }
+
+      return [{ x: dest.x, z: dest.z }];
+    }
+
+    _buildPathWaypoints(c, v, dest) {
+      if (!v || !dest) return [];
+      const cid = c ? c.id : null;
+      const crewR = c && c.is_subagent ? 0.21 : 0.25;
+      if (dest.lounge) {
+        return this._buildLoungeApproachWaypoints(v, dest, cid);
+      }
+      return this._buildLoungeExitWaypoints(v, dest, cid, crewR);
     }
 
     _getLoungeSpot(c, forcedSlot = null) {
@@ -386,9 +575,9 @@
         minZ = Math.min(minZ, lh.z - 0.54);
         maxZ = Math.max(maxZ, lh.z + 0.48);
       }
-      const halfW = clamp(maxAbsX + 0.36, 1.44, Math.min(2.88, this.floorR * 0.62));
-      const centerZ = clamp((minZ + maxZ) * 0.5, tbl.z - 0.58, tbl.z - 0.10);
-      const halfZ = clamp((maxZ - minZ) * 0.54, 1.04, Math.min(1.52, this.floorR - centerZ - 0.24));
+      const halfW = clamp(maxAbsX + 0.36, 1.44, Math.min(2.98, this.floorR * 0.62));
+      const centerZ = clamp((minZ + maxZ) * 0.5, tbl.z - 0.58, tbl.z + 0.24);
+      const halfZ = clamp((maxZ - minZ) * 0.54, 1.04, Math.min(1.58, this.floorR - centerZ - 0.24));
       return { halfW, halfZ, centerZ };
     }
 
@@ -414,7 +603,7 @@
         v.hopT = 0.72;
         const lh = this._getLoungeSpot(c);
         this._say(v, this._tr("bub.break_time", "🫡 Break time!"), "speech", 2.2);
-        v.waypoints = this._buildLoungeApproachWaypoints(v, lh);
+        v.waypoints = this._buildLoungeApproachWaypoints(v, lh, c.id);
         v.onArrive = () => {
           v.targetFacing = lh.facing;
           v.hopT = 0.35;
@@ -451,20 +640,21 @@
 
       // Dedicated Front-Center Communal Lounge Zone: resting crews walk over & chill together around a shared oak coffee table!
       // All armchairs face forward/gently inward toward viewer & table so 100% of faces stay clear of backrests at default camYaw=0.
-      const zBase = this.floorR * 0.505;
-      this.loungeTablePos = { x: 0, z: zBase + 0.82 };
-      this.loungeCenter = { x: 0, z: zBase + 0.42 };
+      const zBase = this.floorR * (this.floorR >= 4.6 ? 0.445 : 0.485);
+      this.loungeZBase = zBase;
+      this.loungeTablePos = { x: 0, z: zBase + 0.88 };
+      this.loungeCenter = { x: 0, z: zBase + 0.46 };
       this.loungeLampPos = { x: Math.min(1.62, this.floorR * 0.38), z: zBase - 0.34 };
       const rawOffsets = [
         [ 0.00, 0.00,  0.00],  // 0: center hero armchair (straight forward toward viewer & table)
-        [-0.98, 0.14,  0.22],  // 1: inner left (gently angled inward ~13°)
-        [ 0.98, 0.14, -0.22],  // 2: inner right
-        [-1.88, 0.44,  0.42],  // 3: outer left (cozy semicircle ~24° -> 100% face clear!)
-        [ 1.88, 0.44, -0.42],  // 4: outer right
-        [-1.06, 1.10,  0.38],  // 5: cozy front-left wing
-        [ 1.06, 1.10, -0.38],  // 6: cozy front-right wing
-        [-2.06, 1.32,  0.48],  // 7: far-left overflow
-        [ 2.06, 1.32, -0.48],  // 8: far-right overflow
+        [-1.02, 0.14,  0.20],  // 1: inner left (gently angled inward)
+        [ 1.02, 0.14, -0.20],  // 2: inner right
+        [-1.98, 0.44,  0.40],  // 3: outer left (cozy semicircle -> 100% face clear!)
+        [ 1.98, 0.44, -0.40],  // 4: outer right
+        [-1.20, 1.50,  0.34],  // 5: cozy front-left wing (leaves walkable row aisle + wide front doorway!)
+        [ 1.20, 1.50, -0.34],  // 6: cozy front-right wing
+        [-2.22, 1.38,  0.48],  // 7: far-left overflow (generous outer promenade cliff clearance!)
+        [ 2.22, 1.38, -0.48],  // 8: far-right overflow
       ];
       this.loungeSlots = rawOffsets.map(([ox, oz, facing]) => ({
         x: ox,
@@ -1022,7 +1212,7 @@
               || prevPeer !== curPeer
             );
             if (distHome > 0.14 && (!alreadyHeadingThere || stateTransition)) {
-              v.waypoints = [{ x: h.x, z: h.z }];
+              v.waypoints = this._buildPathWaypoints(c, v, h);
               if (curHuddle && huddleChanged) {
                 v.carrying = null;
                 this._say(v, hs.role === "asker" ? this._tr("bub.lets_talk", "💬 Let's talk!") : this._tr("bub.coming", "🏃 Coming!"), "speech", 2.1);
@@ -1050,7 +1240,7 @@
                   v.inLounge = true;
                   v.readySince = this.simTime - Math.min(doneAgeNow, 60);
                   const lhSpot = this._getLoungeSpot(c, lSlot);
-                  v.waypoints = this._buildLoungeApproachWaypoints(v, lhSpot);
+                  v.waypoints = this._buildLoungeApproachWaypoints(v, lhSpot, c.id);
                   v.carrying = null;
                   v.onArrive = () => {
                     v.targetFacing = lhSpot.facing;
@@ -1156,7 +1346,7 @@
         v.pulseWalk = true;
         v.archiveVisit = true;
         this._say(v, this._tr("bub.archive", "🕰️ Archive"), "thought", 1.9);
-        v.waypoints = [{ x: standX, z: standZ }];
+        v.waypoints = this._buildPathWaypoints(fc, v, { x: standX, z: standZ });
         v.onArrive = () => {
           v.targetFacing = Math.atan2(this.archivePos.x - v.x, this.archivePos.z - v.z);
           this.archiveGhost.linger = 4.2;
@@ -1172,7 +1362,7 @@
             v.carrying = "memory";
             this._say(v, this._tr("bub.memory", "💾 Memory!"), "thought", 1.7);
             const home = this._getHome(fresh);
-            v.waypoints = home.lounge ? this._buildLoungeApproachWaypoints(v, home) : [{ x: home.x, z: home.z }];
+            v.waypoints = this._buildPathWaypoints(fresh, v, home);
             v.onArrive = () => { v.pulseWalk = false; v.carrying = null; v.targetFacing = home.facing; v.hopT = 0.6; };
           };
         };
@@ -1207,7 +1397,7 @@
             v.carrying = "memory";
             this._say(v, this._tr("bub.to_peer", "🏃 To {name}", { name: other.name }), "speech", 1.9);
             const ap = this._getApproachSpot(vo.x, vo.z, vo, other, 0.86, v.x, v.z);
-            v.waypoints = [{ x: ap.x, z: ap.z }];
+            v.waypoints = this._buildPathWaypoints(fc, v, ap);
             v.onArrive = () => {
               const curVo = this.visuals.get(other.id);
               if (curVo) {
@@ -1225,7 +1415,7 @@
                 const fresh = this.crews.find((x) => x.id === fromId);
                 if (!fresh) return;
                 const home = this._getHome(fresh);
-                v.waypoints = home.lounge ? this._buildLoungeApproachWaypoints(v, home) : [{ x: home.x, z: home.z }];
+                v.waypoints = this._buildPathWaypoints(fresh, v, home);
                 v.onArrive = () => { v.targetFacing = home.facing; };
               };
             };
@@ -1247,7 +1437,7 @@
         this._say(v, this._tr("bub.checking", "👀 Checking"), "thought", 1.8);
         // Walk up beside teammate without ever climbing onto the Center HUB table or Lounge Coffee Table!
         const ap = this._getApproachSpot(vo.x, vo.z, vo, other, 0.88, v.x, v.z);
-        v.waypoints = [{ x: ap.x, z: ap.z }];
+        v.waypoints = this._buildPathWaypoints(fc, v, ap);
         v.onArrive = () => {
           const curVo = this.visuals.get(other.id);
           if (curVo) {
@@ -1262,7 +1452,7 @@
             const fresh = this.crews.find((x) => x.id === fromId);
             if (!fresh) return;
             const home = this._getHome(fresh);
-            v.waypoints = home.lounge ? this._buildLoungeApproachWaypoints(v, home) : [{ x: home.x, z: home.z }];
+            v.waypoints = this._buildPathWaypoints(fresh, v, home);
             v.onArrive = () => { v.targetFacing = home.facing; };
           };
         };
@@ -1277,7 +1467,7 @@
           this._say(v, this._tr("bub.report", "📦 Report!"), "speech", 1.9);
           // Stop cleanly on the open front side facing Captain eye-to-eye (including when Captain is in Communal Lounge!)
           const ap = this._getApproachSpot(vp.x, vp.z, vp, par, 0.78, v.x, v.z);
-          v.waypoints = [{ x: ap.x, z: ap.z }];
+          v.waypoints = this._buildPathWaypoints(fc, v, ap);
           v.onArrive = () => {
             const curVp = this.visuals.get(par.id);
             if (curVp) {
@@ -1294,7 +1484,7 @@
               const fresh = this.crews.find((x) => x.id === fromId);
               if (!fresh) return;
               const home = this._getHome(fresh);
-              v.waypoints = [{ x: home.x, z: home.z }];
+              v.waypoints = this._buildPathWaypoints(fresh, v, home);
               v.onArrive = () => { v.targetFacing = home.facing; };
             };
           };
@@ -1547,7 +1737,7 @@
             v.waveTimer = 0;
             const lh = this._getLoungeSpot(c);
             this._say(v, this._tr("stage.resting", "☕ Resting~"), "thought", 2.0);
-            v.waypoints = this._buildLoungeApproachWaypoints(v, lh);
+            v.waypoints = this._buildLoungeApproachWaypoints(v, lh, c.id);
             v.onArrive = () => {
               v.targetFacing = lh.facing;
               v.hopT = 0.32;
@@ -1711,8 +1901,11 @@
             v.waypoints.shift();
             v._avoidSide = 0;
             v.walkStall = 0;
+            v._wpBestDist = null;
             if (v.waypoints.length === 0) {
               v.moving = false;
+              v.squeezeT = 0;
+              v._squeezeBubDone = false;
               const cb = v.onArrive; v.onArrive = null;
               if (cb) cb();
             }
@@ -1721,6 +1914,9 @@
           v.moving = false;
           v._avoidSide = 0;
           v.walkStall = 0;
+          v._wpBestDist = null;
+          v.squeezeT = lerp(v.squeezeT || 0, 0, 1 - Math.exp(-12 * dt));
+          v._squeezeBubDone = false;
           // Face-to-face eye contact when huddling, friendly glance when resting at HUB/Lounge, or warm wave toward viewer!
           let desiredFacing = v.targetFacing;
           if (!c.is_subagent && c.zone === "ready" && v.timer <= 0) {
@@ -1807,22 +2003,62 @@
       const dx = wpX - v.x, dz = wpZ - v.z;
       const d = Math.hypot(dx, dz);
       const stall = v.walkStall || 0;
-      if (d <= 0.045 || (d <= 0.14 && stall > 0.85)) return true;
-      if (stall > 2.6) return "abort";
+      if (d <= 0.055 || (d <= 0.16 && stall > 0.85)) return true;
+      if (stall > 5.5) return "abort";
 
       const dirX = dx / d, dirZ = dz / d;
-      const crewR = c.is_subagent ? 0.22 : 0.28;
+      const crewR = c.is_subagent ? 0.21 : 0.25;
 
-      // 1. Collect solid furniture obstacles (0% clipping allowed: Center HUB Table, Lounge Coffee Table, active Armchairs, Rim Pedestals)
-      const solids = [
-        { x: 0, z: 0, r: this.tableR + crewR },
-      ];
-      if ((this.loungeZoneReveal || 0) > 0.22 && this.loungeTablePos) {
-        const tRad = 0.34 + crewR;
-        if (Math.hypot(wp.x - this.loungeTablePos.x, wp.z - this.loungeTablePos.z) > tRad + 0.08) {
-          solids.push({ x: this.loungeTablePos.x, z: this.loungeTablePos.z, r: tRad });
+      // Progressive Squeeze-Through state:
+      // - Normal traffic (1..9 loungers): stall stays < 0.55s -> squeezeT = 0 (strict solid sofa routing!)
+      // - ONLY activates when genuinely near a crowded armchair or teammate (NEVER when curving around Center HUB table!).
+      // - Keeps tactile soft-chair resistance + cute slow shuffle all the way through tight gaps (zero ghost-gliding!).
+      const baseChairR = 0.34 + crewR;
+      let nearOtherChair = false;
+      let nearOtherCrew = false;
+      for (const oc of this.crews) {
+        if (oc.id === c.id) continue;
+        const ov = this.visuals.get(oc.id);
+        if (!ov) continue;
+        if (Math.hypot(v.x - ov.x, v.z - ov.z) < 0.85) nearOtherCrew = true;
+        if (!oc.is_subagent && (ov.loungeReveal || 0) > 0.22) {
+          const olh = this._getLoungeSpot(oc);
+          if (Math.hypot(v.x - olh.x, v.z - olh.z) < baseChairR + 0.26) {
+            nearOtherChair = true;
+          }
         }
       }
+      const nearCrowd = nearOtherChair || nearOtherCrew;
+      const prevSq = clamp(v.squeezeT || 0, 0, 1);
+      let sq = prevSq;
+      if (nearCrowd && stall > 0.45) {
+        const targetSq = clamp((stall - 0.45) / 0.95, 0, 1);
+        sq = Math.max(prevSq, targetSq);
+      } else if (!nearCrowd && sq > 0) {
+        sq = lerp(sq, 0, 1 - Math.exp(-7 * dt));
+        if (sq < 0.03) {
+          sq = 0;
+          v._squeezeBubDone = false;
+        }
+      }
+      v.squeezeT = sq;
+      if (sq >= 0.36 && nearCrowd && !v._squeezeBubDone) {
+        v._squeezeBubDone = true;
+        this._say(v, this._tr("bub.squeeze", "😅 Excuse me~"), "speech", 2.1);
+      }
+
+      // 1. Collect solid furniture obstacles (HUB Table, Coffee Table & Rim Pedestals ALWAYS stay 100% hard;
+      //    armchairs stay 100% hard normally and gently yield to tactile squeeze radius only when boxed in!)
+      const solids = [
+        { x: 0, z: 0, r: this.tableR + crewR, isChair: false },
+      ];
+      if ((this.loungeZoneReveal || 0) > 0.22 && this.loungeTablePos) {
+        const tRad = 0.33 + crewR;
+        if (Math.hypot(wp.x - this.loungeTablePos.x, wp.z - this.loungeTablePos.z) > tRad + 0.04) {
+          solids.push({ x: this.loungeTablePos.x, z: this.loungeTablePos.z, r: tRad, isChair: false });
+        }
+      }
+      const effChairR = lerp(baseChairR, 0.20, sq);
       for (const oc of this.crews) {
         if (oc.is_subagent) continue;
         // Avoid our OWN armchair while routing around to its front approach waypoint (only step inside on final seat waypoint!)
@@ -1830,27 +2066,26 @@
         const ov = this.visuals.get(oc.id);
         if (!ov || (ov.loungeReveal || 0) <= 0.22) continue;
         const lh = this._getLoungeSpot(oc);
-        const sRad = 0.42 + crewR;
-        if (Math.hypot(wp.x - lh.x, wp.z - lh.z) > sRad + 0.08) {
-          solids.push({ x: lh.x, z: lh.z, r: sRad });
+        if (Math.hypot(wp.x - lh.x, wp.z - lh.z) > effChairR + 0.04) {
+          solids.push({ x: lh.x, z: lh.z, r: effChairR, isChair: true });
         }
       }
       if (this.archiveGhost.reveal > 0.22) {
         const r = 0.36 + crewR;
         if (Math.hypot(wp.x - this.archivePos.x, wp.z - this.archivePos.z) > r + 0.15) {
-          solids.push({ x: this.archivePos.x, z: this.archivePos.z, r });
+          solids.push({ x: this.archivePos.x, z: this.archivePos.z, r, isChair: false });
         }
       }
       if (this.localAiStation.reveal > 0.22) {
         const r = 0.42 + crewR;
         if (Math.hypot(wp.x - this.localAiPos.x, wp.z - this.localAiPos.z) > r + 0.15) {
-          solids.push({ x: this.localAiPos.x, z: this.localAiPos.z, r });
+          solids.push({ x: this.localAiPos.x, z: this.localAiPos.z, r, isChair: false });
         }
       }
       if (this.webStation.reveal > 0.22) {
         const r = 0.36 + crewR;
         if (Math.hypot(wp.x - this.webPos.x, wp.z - this.webPos.z) > r + 0.15) {
-          solids.push({ x: this.webPos.x, z: this.webPos.z, r });
+          solids.push({ x: this.webPos.x, z: this.webPos.z, r, isChair: false });
         }
       }
 
@@ -1866,10 +2101,10 @@
         const lookDist = Math.min(d + 0.15, obs.r + 1.25);
         if (along < -0.18 || along > lookDist) continue;
         const perp = toX * rightX + toZ * rightZ;
-        const clearR = obs.r + 0.18;
+        const clearR = obs.r + 0.16;
         if (Math.abs(perp) >= clearR) continue;
         const obsRadFromCenter = Math.hypot(obs.x, obs.z);
-        const isRimObstacle = obsRadFromCenter > 0.5 && (obsRadFromCenter + obs.r > maxR - 0.15);
+        const isRimObstacle = obsRadFromCenter > 0.5 && (obsRadFromCenter + obs.r > maxR - 0.04);
         let side;
         if (isRimObstacle) {
           // Rim sofas & stations sit near the floating stage cliff -> always curve around the INWARD (center-side) hallway!
@@ -1886,13 +2121,17 @@
         }
         const prox = clamp(1 - Math.max(0, obsDist - obs.r) / 1.25, 0, 1);
         const pen = clamp(1 - Math.abs(perp) / clearR, 0, 1);
-        const w = (0.75 + 1.85 * prox) * (0.45 + 0.85 * pen);
+        const chairYield = obs.isChair ? (1 - 0.72 * sq) : 1.0;
+        const w = (0.75 + 1.85 * prox) * (0.45 + 0.85 * pen) * chairYield;
         steerX += rightX * side * w;
         steerZ += rightZ * side * w;
       }
 
-      // 3. Polite soft crew-to-crew avoidance (curves around teammates; eases smoothly to shoulder-squeeze if boxed in!)
-      const squeeze = clamp(1 - Math.max(0, stall - 0.35) / 0.85, 0.22, 1.0);
+      // 3. Polite soft crew-to-crew avoidance (curves around teammates; eases smoothly to cute shoulder-squeeze if boxed in!)
+      const squeeze = Math.min(
+        clamp(1 - Math.max(0, stall - 0.35) / 0.85, 0.08, 1.0),
+        lerp(1.0, 0.08, sq)
+      );
       const hudPeerId = hs && hs.peer ? hs.peer.id : null;
       for (const oc of this.crews) {
         if (oc.id === c.id) continue;
@@ -1906,7 +2145,7 @@
         );
         // Never detour away from a partner we're stepping right up to greet
         if (isPartner && d < 0.65) continue;
-        const softR = isPartner ? 0.44 : ((c.is_subagent || oc.is_subagent) ? 0.50 : 0.64);
+        const softR = isPartner ? 0.42 : ((c.is_subagent || oc.is_subagent) ? 0.48 : 0.58);
         const toX = ov.x - v.x, toZ = ov.z - v.z;
         const obsDist = Math.hypot(toX, toZ);
         if (obsDist > softR + 1.15) continue;
@@ -1934,7 +2173,9 @@
       const sLen = Math.hypot(steerX, steerZ);
       const vx = sLen > 0.001 ? steerX / sLen : dirX;
       const vz = sLen > 0.001 ? steerZ / sLen : dirZ;
-      const step = Math.min(d, dt * 3.1);
+      // Gently slow down into a cute careful shimmy-shuffle while squeezing through tight sofa/crowd gaps!
+      const moveSpeed = lerp(3.1, 1.35, sq);
+      const step = Math.min(d, dt * moveSpeed);
       const prevX = v.x, prevZ = v.z;
       v.x += vx * step;
       v.z += vz * step;
@@ -1977,12 +2218,17 @@
       v.moving = true;
 
       const newD = Math.hypot(wp.x - v.x, wp.z - v.z);
-      if (d - newD < dt * 0.45) {
-        v.walkStall = stall + dt;
-      } else {
-        v.walkStall = Math.max(0, stall - dt * 2.0);
+      // Monotonic best-distance progress tracker: catches BOTH dead stops AND tight back-and-forth orbit loops!
+      if (v._wpBestDist === null || v._wpBestDist === undefined || v._wpBestDist > d + 0.5) {
+        v._wpBestDist = d;
       }
-      return newD <= 0.045;
+      if (newD < v._wpBestDist - 0.025) {
+        v._wpBestDist = newD;
+        v.walkStall = Math.max(0, stall - dt * 1.5);
+      } else {
+        v.walkStall = stall + dt;
+      }
+      return newD <= 0.055;
     }
 
     render() {

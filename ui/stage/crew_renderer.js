@@ -1483,9 +1483,11 @@
 
       const pose = this._computeCrewPose(c, v, t, sitT, isReady, isBrief);
       const stretchAmt = (pose.idleMood === "stretch") ? Math.sin(clamp((v.idlePhase || 0) / Math.max(0.6, v.idleDur || 3.6), 0, 1) * Math.PI) : 0;
-      const sqY = (1 + Math.sin(v.hopT * Math.PI) * 0.11 + (v.moving ? (walk - 0.04) * 0.65 : 0) + stretchAmt * 0.07) * (1 - 0.045 * sitT);
-      const sqX = 1 / Math.sqrt(Math.max(0.84, sqY));
-      const torsoX = pose.htx * 0.22, torsoZ = pose.lean * 0.58;
+      const squeezeAmt = v.moving ? clamp(v.squeezeT || 0, 0, 1) : 0;
+      const shimmy = squeezeAmt > 0.02 ? Math.sin(t * 24 + v.seed) * 0.085 * squeezeAmt : 0;
+      const sqY = (1 + Math.sin(v.hopT * Math.PI) * 0.11 + (v.moving ? (walk - 0.04) * 0.65 : 0) + stretchAmt * 0.07 + squeezeAmt * 0.15) * (1 - 0.045 * sitT);
+      const sqX = (1 / Math.sqrt(Math.max(0.84, sqY))) * (1 - 0.18 * squeezeAmt);
+      const torsoX = pose.htx * 0.22 + shimmy, torsoZ = pose.lean * 0.58;
       const colors = this._resolveCrewColors(style, pal, ci);
 
       // Exact character-to-camera relative orientation (100% consistent across 360° orbit & facing!)

@@ -185,6 +185,7 @@
       "stage.back_to_work": "⚡ Back on it!",
 
       "bub.break_time": "🫡 Break time!",
+      "bub.squeeze": "😅 Excuse me~",
       "bub.think_1": "💭 Thinking…",
       "bub.think_2": "💭 Reasoning…",
       "bub.think_3": "💡 Working on it…",
@@ -452,6 +453,7 @@
       "stage.back_to_work": "⚡ ลุยต่อ!",
 
       "bub.break_time": "🫡 พักผ่อน!",
+      "bub.squeeze": "😅 ขอแทรกหน่อย~",
       "bub.think_1": "💭 กำลังคิด…",
       "bub.think_2": "💭 วิเคราะห์…",
       "bub.think_3": "💡 กำลังทำอยู่…",
@@ -719,6 +721,7 @@
       "stage.back_to_work": "⚡ 作業再開！",
 
       "bub.break_time": "🫡 休憩タイム！",
+      "bub.squeeze": "😅 ちょっと通ります〜",
       "bub.think_1": "💭 思考中…",
       "bub.think_2": "💭 検討中…",
       "bub.think_3": "💡 作業中…",
@@ -986,6 +989,7 @@
       "stage.back_to_work": "⚡ 开工啦!",
 
       "bub.break_time": "🫡 休息一下!",
+      "bub.squeeze": "😅 借过一下~",
       "bub.think_1": "💭 思考中…",
       "bub.think_2": "💭 推理中…",
       "bub.think_3": "💡 处理中…",
@@ -1253,6 +1257,7 @@
       "stage.back_to_work": "⚡ 작업 시작!",
 
       "bub.break_time": "🫡 휴식 타임!",
+      "bub.squeeze": "😅 실례합니다~",
       "bub.think_1": "💭 생각 중…",
       "bub.think_2": "💭 분석 중…",
       "bub.think_3": "💡 작업 중…",

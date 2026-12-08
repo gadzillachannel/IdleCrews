@@ -6,6 +6,7 @@ import http.client
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -493,6 +494,116 @@ class BlankFinderAndPackagingRegressionTests(unittest.TestCase):
         bwd = _load_script_module("scripts/build_web_demo.py", "_test_bwd")
         with self.assertRaises(ValueError):
             bwd.build_web_demo(ROOT)
+
+    def test_crowded_lounge_flank_entry_and_exit_routing(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node runtime not available")
+        js = r"""
+const fs = require("fs");
+const vm = require("vm");
+const ctx = {
+  window: {}, performance: { now: () => 0 }, document: { hidden: false },
+  console, Math, Map, Set, Array, Object, Number, String, Boolean, RegExp, Date, JSON,
+};
+ctx.window = ctx;
+vm.createContext(ctx);
+for (const f of [
+  "ui/i18n.js", "ui/stage/primitives.js", "ui/stage/world_scenery.js",
+  "ui/stage/holo_fx.js", "ui/stage/crew_poses.js", "ui/stage/crew_renderer.js",
+  "ui/stage/labels_ui.js", "ui/engine3d.js",
+]) {
+  vm.runInContext(fs.readFileSync(f, "utf8"), ctx, { filename: f });
+}
+const fakeCanvas = {
+  width: 640, height: 480, getContext: () => ({}),
+  getBoundingClientRect: () => ({ width: 640, height: 480 }),
+  addEventListener: () => {}, style: {},
+};
+const makeSnap = (zones) => ({
+  mode: "live", timestamp: 10000, stats: { privacy_mode: "balanced" }, pulses: [],
+  crews: zones.map((z, i) => ({
+    id: "c" + i, name: "Crew " + i, project: i < 6 ? ("Proj" + (i % 4)) : "",
+    zone: z, activity: z === "working" ? "coding" : "idle", detail: "",
+    color_index: i, is_subagent: false, updated_at: 9995,
+  })),
+});
+const eng = new ctx.IdleCrewsStage(fakeCanvas);
+eng.setState(makeSnap(["ready","ready","ready","ready","ready","ready","ready","ready","ready","working"]));
+for (let i = 0; i < 9; i++) {
+  eng.acknowledgeCrew("c" + i);
+  for (let t = 0; t < 240; t++) eng.update(0.033);
+}
+for (let i = 0; i < 9; i++) {
+  const c = eng.crews.find((x) => x.id === "c" + i);
+  const v = eng.visuals.get("c" + i);
+  const lh = eng._getLoungeSpot(c);
+  if (Math.hypot(v.x - lh.x, v.z - lh.z) > 0.12 || v.sitT <= 0.85 || v.moving) {
+    throw new Error("ENTRY_FAIL c" + i + " slot=" + v.loungeSlot);
+  }
+}
+for (const wi of [0, 5, 6, 7, 8]) {
+  const zones = Array(10).fill("ready");
+  zones[9] = "working";
+  zones[wi] = "working";
+  eng.setState(makeSnap(zones));
+  for (let t = 0; t < 300; t++) eng.update(0.033);
+  const c = eng.crews.find((x) => x.id === "c" + wi);
+  const v = eng.visuals.get("c" + wi);
+  const h = eng._getHome(c);
+  if (Math.hypot(v.x - h.x, v.z - h.z) > 0.12 || v.moving || v.z >= 0) {
+    throw new Error("EXIT_FAIL c" + wi);
+  }
+  zones[wi] = "ready";
+  eng.setState(makeSnap(zones));
+  eng.acknowledgeCrew("c" + wi);
+  for (let t = 0; t < 300; t++) eng.update(0.033);
+  const lh = eng._getLoungeSpot(eng.crews.find((x) => x.id === "c" + wi));
+  if (Math.hypot(v.x - lh.x, v.z - lh.z) > 0.12 || v.sitT <= 0.85) {
+    throw new Error("REENTRY_FAIL c" + wi);
+  }
+}
+// Extreme packed-crowd test (15 simultaneous loungers): progressive squeeze-through guarantees 0 deadlocks!
+const eng15 = new ctx.IdleCrewsStage(fakeCanvas);
+eng15.setState(makeSnap(Array(15).fill("ready")));
+for (let i = 0; i < 15; i++) {
+  eng15.acknowledgeCrew("c" + i);
+  for (let t = 0; t < 240; t++) eng15.update(0.033);
+}
+let sawSqueeze = false;
+for (const wi of [0, 5, 6, 9, 10]) {
+  const z = Array(15).fill("ready");
+  z[wi] = "working";
+  eng15.setState(makeSnap(z));
+  for (let t = 0; t < 320; t++) {
+    eng15.update(0.033);
+    if ((eng15.visuals.get("c" + wi).squeezeT || 0) > 0.2) sawSqueeze = true;
+  }
+  const v = eng15.visuals.get("c" + wi);
+  const h = eng15._getHome(eng15.crews[wi]);
+  if (Math.hypot(v.x - h.x, v.z - h.z) > 0.15) throw new Error("PACKED15_EXIT_FAIL c" + wi);
+  z[wi] = "ready";
+  eng15.setState(makeSnap(z));
+  eng15.acknowledgeCrew("c" + wi);
+  for (let t = 0; t < 340; t++) {
+    eng15.update(0.033);
+    if ((eng15.visuals.get("c" + wi).squeezeT || 0) > 0.2) sawSqueeze = true;
+  }
+  const lh = eng15._getLoungeSpot(eng15.crews[wi]);
+  if (Math.hypot(v.x - lh.x, v.z - lh.z) > 0.15 || v.sitT <= 0.85) {
+    throw new Error("PACKED15_REENTRY_FAIL c" + wi);
+  }
+}
+if (!sawSqueeze) throw new Error("Expected progressive squeeze-through to engage in 15-lounger crowd");
+"""
+        proc = subprocess.run(
+            [node, "-e", js],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Node lounge routing test failed:\n{proc.stderr}\n{proc.stdout}")
 
 
 if __name__ == "__main__":
