@@ -2,6 +2,13 @@
 
 All notable changes to **IdleCrews** are documented in this file.
 
+## [1.0.2] - 2026-12-08
+
+### Fixed
+- **Authoritative Antigravity Project Names (`~/.gemini/config/projects/<id>.json`):** Resolve each conversation's workspace name directly from Antigravity's official project registry (`name` field, with `folderUri` basename fallback) before falling back to transcript path voting, preventing sessions from jumping onto another project's island when reading files across repositories.
+- **Parallel Cross-Session Transcript Reads:** Scan every `read_file` / `view_file` tool call in a parallel `PLANNER_RESPONSE` turn (with per-turn deduplication) instead of only inspecting the last tool call, so `ask_live` / `ask_archive` pulses always fire reliably.
+- **Rejected `send_message` Rollback (No Fake Huddles):** Track 1-to-1 `GENERIC` step results and cancel fake `consulting_peer_id` / `answering_peer_id` / speculative target wake-ups whenever Antigravity returns a step error (such as `cross-project messaging is not allowed`), including both same-tick and cross-tick rollbacks and mixed parallel broadcasts.
+
 ## [1.0.1] - 2026-12-08
 
 ### Added

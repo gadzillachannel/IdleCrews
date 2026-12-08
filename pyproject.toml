@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "idlecrews"
-version = "1.0.1"
+version = "1.0.2"
 description = "Zero-AI-token, ~0 MB app VRAM 3D mini-crew desktop companion & overlay for AI coding sessions and local GPU workflows."
 readme = "README.md"
 license = { file = "LICENSE" }
