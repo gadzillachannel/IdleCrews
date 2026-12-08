@@ -6,6 +6,7 @@ import unittest
 from idlecrews.blank_finder import (
     DEFAULT_HOST_EXES,
     DEFAULT_HOST_TITLES,
+    _generate_dodge_candidates,
     find_blank_autofit_in_image,
     find_blank_in_image,
 )
@@ -63,6 +64,43 @@ class BlankFinderMathTests(unittest.TestCase):
         with mock.patch.object(bf_mod.ImageGrab, "grab", return_value=fake_grab):
             res = bf_mod.sample_perimeter_luma((100, 100, 300, 300))
         self.assertTrue(res is None or (isinstance(res, float) and 0.0 <= res <= 255.0))
+
+
+class DodgeCandidateBoundsTests(unittest.TestCase):
+    def test_dodge_candidates_keep_visible_canvas_strictly_inside_work_rect(self) -> None:
+        cases = [
+            # Square 1:1 visible canvas (716x716) on primary monitor in dual-monitor setup
+            ((0, 0, 2560, 1392), 736, 759, 10, 33, 10),
+            # Landscape visible canvas (668x540) on primary monitor
+            ((0, 0, 2560, 1392), 688, 583, 10, 33, 10),
+            # Secondary monitor with non-zero origin
+            ((2560, 357, 4480, 1389), 736, 759, 10, 33, 10),
+        ]
+        for work_rect, win_w, win_h, sc, tc, bc in cases:
+            wl, wt, wr, wb = work_rect
+            cands = _generate_dodge_candidates(work_rect, win_w, win_h, sc, tc, bc)
+            self.assertGreaterEqual(len(cands), 4)
+            vis_lefts = []
+            vis_rights = []
+            vis_tops = []
+            vis_bottoms = []
+            for x, y in cands:
+                vl = x + sc
+                vr = x + win_w - sc
+                vt = y + tc
+                vb = y + win_h - bc
+                self.assertGreaterEqual(vl, wl, msg=f"Left bleed for {work_rect} win={win_w}x{win_h}")
+                self.assertLessEqual(vr, wr, msg=f"Right bleed onto adjacent monitor for {work_rect} win={win_w}x{win_h}")
+                self.assertGreaterEqual(vt, wt, msg=f"Top bleed for {work_rect} win={win_w}x{win_h}")
+                self.assertLessEqual(vb, wb, msg=f"Bottom bleed onto taskbar for {work_rect} win={win_w}x{win_h}")
+                vis_lefts.append(vl)
+                vis_rights.append(vr)
+                vis_tops.append(vt)
+                vis_bottoms.append(vb)
+            self.assertEqual(min(vis_lefts), wl)
+            self.assertEqual(max(vis_rights), wr)
+            self.assertEqual(min(vis_tops), wt)
+            self.assertEqual(max(vis_bottoms), wb)
 
 
 if __name__ == "__main__":

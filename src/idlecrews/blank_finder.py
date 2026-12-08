@@ -1088,11 +1088,11 @@ def _generate_dodge_candidates(
 ) -> List[Tuple[int, int]]:
     """Build an adaptive candidate grid across the monitor work area sized to the overlay's actual dimensions."""
     wl, wt, wr, wb = work_rect
-    vis_w = max(160, win_w - side_crop * 2)
-    vis_h = max(160, win_h - top_crop - bot_crop)
-    # Tuck only the transparent Chroma-Key outer margin past screen edges so the circular stage sits flush!
-    inset_x = int(vis_w * 0.11)
-    inset_y = int(vis_h * 0.065)
+    # Keep the entire visible canvas strictly inside the current monitor's work area (zero past-edge tuck):
+    # 1:1 square overlays scale 3D projection by min(w, h) leaving ~0.4% horizontal margin, and labels clamp
+    # within 6px of canvas edges — any past-edge inset bleeds real stage pixels onto adjacent monitors or the Taskbar!
+    inset_x = 0
+    inset_y = 0
 
     x_min = wl - side_crop - inset_x
     x_max = wr - win_w + side_crop + inset_x

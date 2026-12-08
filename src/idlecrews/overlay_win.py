@@ -2344,16 +2344,10 @@ class WindowsOverlayApp:
         else:
             wl, wt, wr, wb = work_rect
 
-        vis_w = max(160, win_w - self._side_crop * 2)
-        vis_h = max(160, win_h - self._top_crop - self._bot_crop)
-        # Match blank_finder._generate_dodge_candidates() transparent chroma-margin tuck ONLY during Smart Dodge
-        # AND strictly bounded by spare monitor room so oversized windows NEVER tuck off-screen or invent vertical headroom!
-        if require_dodge:
-            inset_x = min(int(vis_w * 0.11), max(0, (wr - wl - vis_w) // 2))
-            inset_y = min(int(vis_h * 0.065), max(0, (wb - wt - vis_h) // 2))
-        else:
-            inset_x = 0
-            inset_y = 0
+        # Keep the entire visible canvas strictly inside the current monitor's work area on every bounce frame
+        # (matches blank_finder._generate_dodge_candidates(): zero bleed into adjacent monitors or Taskbar!).
+        inset_x = 0
+        inset_y = 0
         min_x = wl - self._side_crop - inset_x
         max_x = max(min_x, wr - win_w + self._side_crop + inset_x)
         min_y = wt - self._top_crop - inset_y
