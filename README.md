@@ -35,7 +35,7 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 3. Launch **IdleCrews** from Start Menu (transparent overlay + system tray) or **IdleCrews (Demo Browser Preview)**!
    - *Windows SmartScreen note:* Because open-source community builds are unsigned until SignPath Foundation onboarding completes, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway** (100% open-source GPL-3.0, built transparently on GitHub Actions with `SHA256SUMS.txt`).
 
-### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.8+)
+### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)
 - Download **`IdleCrews-v*-source.zip`** from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** and extract it first (`Extract All...`).
 - **Windows:** Double-click **`Start_Overlay.bat`** (creates private `.venv` automatically) or **`Start_Preview.bat`** (zero-install browser preview).
 - **macOS (Intel & Apple Silicon):**
@@ -71,7 +71,7 @@ IdleCrews detects most coding agents and local GPU runtimes **automatically with
 | **Cursor IDE** | Fail-open hook script [`examples/cursor_hook.py`](examples/cursor_hook.py) | **1 command:** `python examples/cursor_hook.py --install` *(use `python3` on macOS/Linux)* |
 | **Aider / Custom Pipelines** | Local Webhook `POST http://127.0.0.1:47821/api/event` | See [`examples/webhook_examples.ps1`](examples/webhook_examples.ps1) & [`examples/webhook_examples.sh`](examples/webhook_examples.sh) |
 
-> **Fail-Open Hook Guarantee:** Both `examples/claude_code_hook.py --install` and `examples/cursor_hook.py --install` (also available via `idlecrews --install-claude-hook` / `--install-cursor-hook` when pip-installed, or `IdleCrews.exe --install-cursor-hook` if Python 3.8+ is on PATH — note that optional external IDE hooks execute via system Python while IdleCrews itself needs zero Python in Windows `.exe` builds) wrap the hook in a fail-open command (`python -S -c ...`) so even if you move or delete the IdleCrews folder later, Claude Code and Cursor ALWAYS receive exit code `0` (and Cursor `before*` hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime with `--uninstall` or `Uninstall_Cleanup.bat`.
+> **Fail-Open Hook Guarantee:** Both `examples/claude_code_hook.py --install` and `examples/cursor_hook.py --install` (also available via `idlecrews --install-claude-hook` / `--install-cursor-hook` when pip-installed, or `IdleCrews.exe --install-cursor-hook` if Python 3.9+ is on PATH — note that optional external IDE hooks execute via system Python while IdleCrews itself needs zero Python in Windows `.exe` builds) wrap the hook in a fail-open command (`python -S -c ...`) so even if you move or delete the IdleCrews folder later, Claude Code and Cursor ALWAYS receive exit code `0` (and Cursor `before*` hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime with `--uninstall` or `Uninstall_Cleanup.bat`.
 
 ### Webhook Payload Example (`POST /api/event`)
 ```bash

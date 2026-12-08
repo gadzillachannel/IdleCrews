@@ -9,7 +9,7 @@ This optional hook gives sub-100ms instant live updates and can be installed/rem
   python examples/claude_code_hook.py --uninstall
 
 Safety guarantees:
-- Pure Python 3.8+ standard library (raw socket, no heavy imports)
+- Pure Python 3.9+ standard library (raw socket, no heavy imports)
 - Win32 GetExtendedTcpTable fast port check (<15 ms when IdleCrews is closed — NEVER blocks!)
 - Auto-discovers fallback ports 47821..47829 (including overlay.pid)
 - Fail-open installer wrapper: even if you move or delete IdleCrews, Claude Code NEVER receives exit code 2!

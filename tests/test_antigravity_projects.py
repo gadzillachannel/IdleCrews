@@ -32,17 +32,17 @@ class AntigravityProjectsTests(unittest.TestCase):
             # Conversation A: real project IdleCrews
             cid_a = "11111111-1111-1111-1111-111111111111"
             self._write_transcript(brain, cid_a, [
-                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Work on D:\\Projects\\IdleCrews\\src\\app.py</USER_REQUEST>"},
+                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Work on C:\\workspace\\IdleCrews\\src\\app.py</USER_REQUEST>"},
             ])
             # Conversation B: same project UUID as A, even without touching any path yet -> inherits IdleCrews!
             cid_b = "22222222-2222-2222-2222-222222222222"
             self._write_transcript(brain, cid_b, [
                 {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Check status</USER_REQUEST>"},
             ])
-            # Conversation C: outside-of-project chat that mentions D:\Projects\Agent and D:\Projects\Lylfu
+            # Conversation C: outside-of-project chat that mentions C:\workspace\AppAlpha and C:\workspace\AppBeta
             cid_c = "33333333-3333-3333-3333-333333333333"
             self._write_transcript(brain, cid_c, [
-                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Check D:\\Projects\\Agent\\scripts\\x.py and D:\\Projects\\Lylfu\\README.md</USER_REQUEST>"},
+                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Check C:\\workspace\\AppAlpha\\scripts\\x.py and C:\\workspace\\AppBeta\\README.md</USER_REQUEST>"},
             ])
 
             (cfg / "session_titles_cache.json").write_text(json.dumps({
@@ -78,11 +78,11 @@ class AntigravityProjectsTests(unittest.TestCase):
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             cid = "44444444-4444-4444-4444-444444444444"
             lines = [
-                # Shared Chrome profile paths under Projects\Agent MUST be ignored
-                {"type": "GENERIC", "created_at": now_iso, "content": r"Using D:\Projects\Agent\chrome_mcp_profile and D:\Projects\Agent\chrome_quotelab_profile"},
+                # Shared Chrome profile paths under workspace\AppAlpha MUST be ignored
+                {"type": "GENERIC", "created_at": now_iso, "content": r"Using C:\workspace\AppAlpha\chrome_shared_profile and C:\workspace\AppAlpha\chrome_automation_profile"},
                 # Even 4 early mentions of OldRepo shouldn't freeze out 10 mentions of RealRepo
-                {"type": "GENERIC", "created_at": now_iso, "content": " ".join([r"D:\Projects\OldRepo\a.py"] * 4)},
-                {"type": "GENERIC", "created_at": now_iso, "content": " ".join([r"D:\Projects\RealRepo\b.py"] * 10)},
+                {"type": "GENERIC", "created_at": now_iso, "content": " ".join([r"C:\workspace\OldRepo\a.py"] * 4)},
+                {"type": "GENERIC", "created_at": now_iso, "content": " ".join([r"C:\workspace\RealRepo\b.py"] * 10)},
             ]
             self._write_transcript(brain, cid, lines)
             pf = PrivacyFilter(config_path=cfg / "privacy.json")
@@ -155,7 +155,7 @@ class AntigravityProjectsTests(unittest.TestCase):
                 {
                     "type": "GENERIC",
                     "created_at": now_iso,
-                    "content": r"Read D:\Projects\IdleCrews\src\app.py and D:\Projects\Agent\chrome_mcp_profile",
+                    "content": r"Read C:\workspace\IdleCrews\src\app.py and C:\workspace\AppAlpha\chrome_shared_profile",
                 }
             ])
             pf = PrivacyFilter(config_path=cfg / "privacy.json")
@@ -177,18 +177,18 @@ class AntigravityProjectsTests(unittest.TestCase):
             proj_cfg.mkdir(parents=True)
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-            cid_agent = "d5516c91-6a5f-426c-8d16-06fd1fb0f09e"
+            cid_alpha = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"
             cid_uri = "66666666-6666-6666-6666-666666666666"
             cid_outside = "77777777-7777-7777-7777-777777777777"
-            pid_agent = "5aea1894-8e0d-46a5-898a-bf90db25d27f"
+            pid_alpha = "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2"
             pid_uri = "88888888-8888-8888-8888-888888888888"
 
-            # Agent session reads 15 files from another repo (IdleCrews) — MUST stay on "Agent" island!
-            self._write_transcript(brain, cid_agent, [
+            # AppAlpha session reads 15 files from another repo (IdleCrews) — MUST stay on "AppAlpha" island!
+            self._write_transcript(brain, cid_alpha, [
                 {
                     "type": "GENERIC",
                     "created_at": now_iso,
-                    "content": " ".join([r"D:\Projects\IdleCrews\src\idlecrews\app.py"] * 15),
+                    "content": " ".join([r"C:\workspace\IdleCrews\src\idlecrews\app.py"] * 15),
                 }
             ])
             # Project JSON without "name" falls back to basename of folderUri
@@ -200,15 +200,15 @@ class AntigravityProjectsTests(unittest.TestCase):
                 {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Chat</USER_REQUEST>"}
             ])
 
-            (proj_cfg / f"{pid_agent}.json").write_text(json.dumps({
-                "id": pid_agent,
-                "name": "Agent",
-                "projectResources": {"resources": [{"folderUri": "file:///d%3A/Projects/Agent"}]},
+            (proj_cfg / f"{pid_alpha}.json").write_text(json.dumps({
+                "id": pid_alpha,
+                "name": "AppAlpha",
+                "projectResources": {"resources": [{"folderUri": "file:///c%3A/workspace/AppAlpha"}]},
             }), encoding="utf-8")
             (proj_cfg / f"{pid_uri}.json").write_text(json.dumps({
                 "id": pid_uri,
                 "name": "",
-                "projectResources": {"resources": [{"folderUri": "file:///d%3A/Projects/My%20Workspace"}]},
+                "projectResources": {"resources": [{"folderUri": "file:///c%3A/workspace/My%20Workspace"}]},
             }), encoding="utf-8")
             (proj_cfg / "outside-of-project.json").write_text(json.dumps({
                 "id": "outside-of-project",
@@ -216,7 +216,7 @@ class AntigravityProjectsTests(unittest.TestCase):
             }), encoding="utf-8")
 
             (cfg / "session_projects_cache.json").write_text(json.dumps({
-                cid_agent: pid_agent,
+                cid_alpha: pid_alpha,
                 cid_uri: pid_uri,
                 cid_outside: "outside-of-project",
             }), encoding="utf-8")
@@ -231,7 +231,7 @@ class AntigravityProjectsTests(unittest.TestCase):
                 self.assertEqual(ad._resolve_project_config_name("../outside-of-project"), "")
 
             by_id = {c.id: c for c in crews}
-            self.assertEqual(by_id[cid_agent].project, "Agent")
+            self.assertEqual(by_id[cid_alpha].project, "AppAlpha")
             self.assertEqual(by_id[cid_uri].project, "My Workspace")
             self.assertEqual(by_id[cid_outside].project, "")
 
@@ -474,7 +474,7 @@ class AntigravityProjectsTests(unittest.TestCase):
                         "created_at": _iso(t0 + 45),
                         "content": "",
                         "tool_calls": [
-                            {"name": "read_file", "args": {"Path": r"D:\Projects\IdleCrews\missing.txt"}},
+                            {"name": "read_file", "args": {"Path": r"C:\workspace\IdleCrews\missing.txt"}},
                             {"name": "send_message", "args": {"Recipient": cid_b, "Message": "Valid ping"}},
                         ],
                     }) + "\n")
@@ -516,24 +516,24 @@ class AntigravityProjectsTests(unittest.TestCase):
             t0 = time.time()
             iso0 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
 
-            cid_renamed = "7e6c5a9d-6c2e-47f0-816c-604c69031e91"
-            cid_outside = "4050be9e-1111-2222-3333-444444444444"
-            cid_thai = "02d15c03-5555-6666-7777-888888888888"
-            cid_prompt = "0c191210-9999-aaaa-bbbb-cccccccccccc"
-            pid_lc = "6f626456-ad1b-4951-be91-a73776365d11"
+            cid_renamed = "c3c3c3c3-1111-1111-1111-111111111111"
+            cid_outside = "d4d4d4d4-1111-2222-3333-444444444444"
+            cid_thai = "e5e5e5e5-5555-6666-7777-888888888888"
+            cid_prompt = "f6f6f6f6-9999-aaaa-bbbb-cccccccccccc"
+            pid_studio = "99999999-aaaa-bbbb-cccc-dddddddddddd"
 
-            # Transcripts intentionally mention another repo (Agent) and have focus_title to prove live metadata wins!
+            # Transcripts intentionally mention another repo (AppAlpha) and have focus_title to prove live metadata wins!
             self._write_transcript(brain, cid_renamed, [
-                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Read D:\\Projects\\Agent\\foo.py</USER_REQUEST>"},
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Read C:\\workspace\\AppAlpha\\foo.py</USER_REQUEST>"},
                 {
                     "type": "PLANNER_RESPONSE",
                     "created_at": iso0,
                     "content": "",
-                    "tool_calls": [{"name": "update_focus", "args": {"focus": "Reading recent discussions in Agent"}}],
+                    "tool_calls": [{"name": "update_focus", "args": {"focus": "Reading recent discussions in AppAlpha"}}],
                 },
             ])
             self._write_transcript(brain, cid_outside, [
-                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Name folder D:\\Projects\\LiveCoach</USER_REQUEST>"},
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Name folder C:\\workspace\\StudioApp</USER_REQUEST>"},
             ])
             self._write_transcript(brain, cid_thai, [
                 {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Thai chat</USER_REQUEST>"},
@@ -544,11 +544,11 @@ class AntigravityProjectsTests(unittest.TestCase):
 
             # Stale cache files with OLD title and WRONG project — MUST be overridden by live local metadata!
             (cfg / "session_titles_cache.json").write_text(json.dumps({cid_renamed: "Stale Old Title"}), encoding="utf-8")
-            (cfg / "session_projects_cache.json").write_text(json.dumps({cid_outside: pid_lc}), encoding="utf-8")
+            (cfg / "session_projects_cache.json").write_text(json.dumps({cid_outside: pid_studio}), encoding="utf-8")
 
             # Live annotations/<cid>.pbtxt (including Thai UTF-8 + escaped quote + octal UTF-8 test)
             ann_renamed = ann_dir / f"{cid_renamed}.pbtxt"
-            ann_renamed.write_text('title:"AI Live Stream Assistant"  last_user_view_time:{seconds:1796734652}', encoding="utf-8")
+            ann_renamed.write_text('title:"Stream Helper Assistant"  last_user_view_time:{seconds:1796734652}', encoding="utf-8")
             (ann_dir / f"{cid_thai}.pbtxt").write_text('title:"ไอเดีย \\"Antigravity\\""  pinned:true', encoding="utf-8")
 
             # Live conversation_summaries.db in WAL mode
@@ -564,10 +564,10 @@ class AntigravityProjectsTests(unittest.TestCase):
             conn.executemany(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
                 [
-                    (cid_renamed, "Old DB Title", "Old DB Title", pid_lc, '["file:///d%3A/Projects/LiveCoach"]'),
-                    (cid_outside, "", "Livecoach Folder Name", "outside-of-project", ""),
+                    (cid_renamed, "Old DB Title", "Old DB Title", pid_studio, '["file:///c%3A/workspace/StudioApp"]'),
+                    (cid_outside, "", "StudioApp Folder Name", "outside-of-project", ""),
                     (cid_thai, "ไอเดีย", "ไอเดีย", "outside-of-project", ""),
-                    (cid_prompt, "", "You are **4. Strategist** joining a huge prompt that exceeds seventy two chars easily", pid_lc, ""),
+                    (cid_prompt, "", "You are **4. Strategist** joining a huge prompt that exceeds seventy two chars easily", pid_studio, ""),
                 ],
             )
             conn.commit()
@@ -581,11 +581,11 @@ class AntigravityProjectsTests(unittest.TestCase):
                 crews, _ = ad.poll(now=t0 + 2.0)
                 by_id = {c.id: c for c in crews}
 
-                # 1. annotations/<cid>.pbtxt beats BOTH stale cache AND focus_title; workspace_uris resolves "LiveCoach"!
-                self.assertEqual(by_id[cid_renamed].full_name, "AI Live Stream Assistant")
-                self.assertEqual(by_id[cid_renamed].project, "LiveCoach")
+                # 1. annotations/<cid>.pbtxt beats BOTH stale cache AND focus_title; workspace_uris resolves "StudioApp"!
+                self.assertEqual(by_id[cid_renamed].full_name, "Stream Helper Assistant")
+                self.assertEqual(by_id[cid_renamed].project, "StudioApp")
                 # 2. DB preview + outside-of-project beats stale session_projects_cache.json!
-                self.assertEqual(by_id[cid_outside].full_name, "Livecoach Folder Name")
+                self.assertEqual(by_id[cid_outside].full_name, "StudioApp Folder Name")
                 self.assertEqual(by_id[cid_outside].project, "")
                 # 3. Thai UTF-8 + escaped quotes decoded cleanly from pbtxt (and PrivacyFilter strips quotes for pill display)
                 self.assertEqual(ad._read_annotation_title(app_root, cid_thai), 'ไอเดีย "Antigravity"')
@@ -596,10 +596,10 @@ class AntigravityProjectsTests(unittest.TestCase):
                 self.assertEqual(ad._decode_pbtxt_string(r"\340\271\204\340\270\227\340\270\242"), "ไทย")
 
                 # 6. Live rename in annotations/<cid>.pbtxt updates IMMEDIATELY on next poll()!
-                ann_renamed.write_text('title:"LiveCoach Brainstorm"  last_user_view_time:{seconds:1796734999}', encoding="utf-8")
+                ann_renamed.write_text('title:"StudioApp Brainstorm"  last_user_view_time:{seconds:1796734999}', encoding="utf-8")
                 os.utime(ann_renamed, (t0 + 10.0, t0 + 10.0))
                 crews2, _ = ad.poll(now=t0 + 12.0)
-                self.assertEqual({c.id: c for c in crews2}[cid_renamed].full_name, "LiveCoach Brainstorm")
+                self.assertEqual({c.id: c for c in crews2}[cid_renamed].full_name, "StudioApp Brainstorm")
 
 
 if __name__ == "__main__":

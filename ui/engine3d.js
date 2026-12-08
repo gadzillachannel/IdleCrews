@@ -2222,7 +2222,8 @@
       if (v._wpBestDist === null || v._wpBestDist === undefined || v._wpBestDist > d + 0.5) {
         v._wpBestDist = d;
       }
-      if (newD < v._wpBestDist - 0.025) {
+      const progEps = Math.min(0.025, Math.max(0.004, step * 0.55));
+      if (newD < v._wpBestDist - progEps) {
         v._wpBestDist = newD;
         v.walkStall = Math.max(0, stall - dt * 1.5);
       } else {

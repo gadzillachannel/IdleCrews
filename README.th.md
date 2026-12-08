@@ -21,7 +21,7 @@
 
 ### 1. เลือกวิธีติดตั้งที่สะดวกที่สุด
 - **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin)*
-- **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.8 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
+- **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.9 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)
 > **สำคัญมาก:** ห้ามดับเบิลคลิกไฟล์ `.bat` ข้างในไฟล์ `.zip` โดยตรง! ให้คลิกขวาที่ไฟล์ ZIP แล้วกด **Extract All... (แตกไฟล์ทั้งหมด)** ลงโฟลเดอร์ปกติก่อน

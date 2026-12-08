@@ -7,17 +7,17 @@ set "PYTHONPATH=%CD%\src"
 rem 0. Guard against double-clicking directly inside an unextracted ZIP preview!
 if not exist "%CD%\src\idlecrews\__init__.py" goto :unextracted_zip
 
-rem 1. Locate Python 3.8+ (supports default python.org install via py.exe OR python on PATH)
+rem 1. Locate Python 3.9+ (supports default python.org install via py.exe OR python on PATH)
 set "PY_CMD="
 where py >nul 2>&1
 if not errorlevel 1 (
-  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
   if not errorlevel 1 set "PY_CMD=py -3"
 )
 if not defined PY_CMD (
   where python >nul 2>&1
   if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
     if not errorlevel 1 set "PY_CMD=python"
   )
 )
@@ -78,7 +78,7 @@ exit /b 1
 :no_python
 echo.
 echo ====================================================================
-echo  IdleCrews requires Python 3.8 or newer (free from python.org).
+echo  IdleCrews requires Python 3.9 or newer (free from python.org).
 echo  During installation, CHECK "Add python.exe to PATH", then re-run.
 echo  Download URL: https://www.python.org/downloads/
 echo ====================================================================

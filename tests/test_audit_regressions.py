@@ -252,19 +252,19 @@ class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
             )
             con.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (cid_cap, "Main Captain", "", "p-1", '["file:///D:/Projects/DemoApp"]', None, None),
+                (cid_cap, "Main Captain", "", "p-1", '["file:///C:/workspace/DemoApp"]', None, None),
             )
             con.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (cid_peer_a, "Peer A", "", "p-1", '["file:///D:/Projects/DemoApp"]', None, None),
+                (cid_peer_a, "Peer A", "", "p-1", '["file:///C:/workspace/DemoApp"]', None, None),
             )
             con.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (cid_peer_b, "Peer B", "", "p-2", '["file:///D:/Projects/OtherApp"]', None, None),
+                (cid_peer_b, "Peer B", "", "p-2", '["file:///C:/workspace/OtherApp"]', None, None),
             )
             con.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (cid_sub, "Research Helper", "", "p-1", '["file:///D:/Projects/DemoApp"]', cid_cap, "research"),
+                (cid_sub, "Research Helper", "", "p-1", '["file:///C:/workspace/DemoApp"]', cid_cap, "research"),
             )
             con.commit()
             con.close()
@@ -448,7 +448,7 @@ class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
                         "matcher": ".*",
                         "hooks": [
                             {"type": "command", "command": "echo keep-me"},
-                            {"type": "command", "command": 'python -S "D:/x/claude_code_hook.py"'},
+                            {"type": "command", "command": 'python -S "C:/workspace/claude_code_hook.py"'},
                         ],
                     }]
                 }

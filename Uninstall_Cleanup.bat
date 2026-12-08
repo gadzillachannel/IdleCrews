@@ -29,13 +29,13 @@ rem 2. Uninstall hooks cleanly (skips Windows Store python stub; preserves all o
 set "PY_CMD="
 where py >nul 2>&1
 if not errorlevel 1 (
-  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
   if not errorlevel 1 set "PY_CMD=py -3"
 )
 if not defined PY_CMD (
   where python >nul 2>&1
   if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >nul 2>&1
+    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
     if not errorlevel 1 set "PY_CMD=python"
   )
 )

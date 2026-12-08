@@ -7,7 +7,7 @@ Install / uninstall safely into `~/.cursor/hooks.json`:
   python examples/cursor_hook.py --uninstall
 
 Safety guarantees:
-- Pure Python 3.8+ standard library (raw socket, zero third-party deps)
+- Pure Python 3.9+ standard library (raw socket, zero third-party deps)
 - Win32 GetExtendedTcpTable fast port check (<15 ms when IdleCrews is closed — NEVER blocks!)
 - Fail-open command wrapper: moving or deleting IdleCrews ALWAYS exits 0!
 """
@@ -258,7 +258,7 @@ def install_cursor_hook(script_path: Optional[Path] = None, hooks_path: Optional
     cfg_path = hooks_path or _cursor_hooks_path()
     py_bin = _resolve_hook_python()
     if not py_bin:
-        return False, "System Python not found on PATH; install Python 3.8+ to enable optional Cursor IDE hook."
+        return False, "System Python not found on PATH; install Python 3.9+ to enable optional Cursor IDE hook."
     try:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         data: Dict[str, Any] = {"version": 1, "hooks": {}}

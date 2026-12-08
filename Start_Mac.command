@@ -1,5 +1,5 @@
 #!/bin/bash
-# Zero-install macOS launcher (works on 2019 Intel Mac & Apple Silicon, Python 3.8+!)
+# Zero-install macOS launcher (works on 2019 Intel Mac & Apple Silicon, Python 3.9+!)
 set -e
 
 # Resolve symlinks so double-clicking a Desktop alias/symlink still finds the IdleCrews folder
@@ -20,7 +20,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framewo
 export PYTHONUTF8=1
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
-# Locate a real Python 3.8+ without triggering Apple's /usr/bin/python3 Xcode CLT popup stub
+# Locate a real Python 3.9+ without triggering Apple's /usr/bin/python3 Xcode CLT popup stub
 PY_BIN=""
 for cand in \
   /opt/homebrew/bin/python3 \
@@ -34,14 +34,14 @@ for cand in \
       continue
     fi
   fi
-  if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3,8) else 1)" >/dev/null 2>&1; then
+  if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >/dev/null 2>&1; then
     PY_BIN="$cand"
     break
   fi
 done
 
 if [ -z "$PY_BIN" ]; then
-  echo "IdleCrews requires Python 3.8 or newer."
+  echo "IdleCrews requires Python 3.9 or newer."
   echo "Install from https://www.python.org/downloads/ or run: brew install python"
   read -r -p "Press Enter to close..." _
   exit 1
