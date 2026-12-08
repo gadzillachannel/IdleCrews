@@ -46,9 +46,14 @@ PROJ_PATH_RE = re.compile(
     r"(?:[A-Za-z]:(?:\\\\|\\|/)(?:Users(?:\\\\|\\|/)[^/\\\"\'\r\n]+(?:\\\\|\\|/))?|/(?:Users|home|Volumes|mnt|srv|opt)/[^/\\\"\'\r\n]+/)"
     r"(?:(?:Desktop|Documents|OneDrive[^/\\\"\'\r\n]*|work|coding)(?:\\\\|\\|/))?"
     r"(?:Projects|Developer|Code|dev|repos|workspace|workspaces|GitHub|src)(?:\\\\|\\|/)"
-    r"([^/\\\"\'\r\n<>|?*`]+)",
+    r"([^/\\\"\'\r\n<>|?*`()\[\]]+)",
     re.IGNORECASE,
 )
+_SHARED_TOOL_SUBPATH_RE = re.compile(
+    r"chrome_[a-z0-9_]*profile|chrome_mcp|\.lnk\b",
+    re.IGNORECASE,
+)
+_NON_PROJECT_IDS = frozenset({"outside-of-project", "none", "general", "default"})
 _IGNORED_PROJ_NAMES = {
     "tmp", "temp", "scratch", "node_modules", ".git", "__pycache__",
     "dist", "build", "venv", ".venv", "bin", "obj", "out", "logs", "config",
@@ -275,10 +280,13 @@ class AntigravityAdapter(AgentAdapter):
         self._discover_interval: float = 5.0
         self._recent_cache: List[Tuple[str, Path]] = []
         self._titles_cache_path: Path = get_config_dir() / "session_titles_cache.json"
+        self._projects_cache_path: Path = get_config_dir() / "session_projects_cache.json"
         self._sync_log_path: Path = get_logs_dir() / "sync_debug.jsonl"
         self._last_logged_state: Dict[str, Tuple[str, str, str, Optional[float], Optional[str]]] = {}
         self._titles_cache_mtime: float = -1.0
+        self._projects_cache_mtime: float = -1.0
         self._session_titles: Dict[str, str] = {}
+        self._session_projects: Dict[str, str] = {}
         self._titles_lock = threading.Lock()
         self._titles_fetching: bool = False
         self._last_api_titles_mono: Optional[float] = None
@@ -350,7 +358,7 @@ class AntigravityAdapter(AgentAdapter):
             h_fmt = f"[{host}]" if ":" in host else host
             req = urllib.request.Request(
                 f"http://{h_fmt}:{port}/product.v1.ConversationService/ListConversations",
-                data=json.dumps({"pageSize": 100, "includeArchived": False}).encode("utf-8"),
+                data=json.dumps({"pageSize": 30, "includeArchived": False}).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
                     "Connect-Protocol-Version": "1",
@@ -358,61 +366,84 @@ class AntigravityAdapter(AgentAdapter):
                 },
                 method="POST",
             )
-            with _NO_PROXY_OPENER.open(req, timeout=2.5) as resp:
+            with _NO_PROXY_OPENER.open(req, timeout=15.0) as resp:
                 payload = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="ignore"))
             if not isinstance(payload, dict):
                 return
             updates: Dict[str, str] = {}
+            proj_updates: Dict[str, str] = {}
             for conv in payload.get("conversations") or ():
                 if not isinstance(conv, dict):
                     continue
                 cid = str(conv.get("id") or "")
                 ann = conv.get("annotations")
                 st = conv.get("state")
+                meta = conv.get("metadata")
                 ann_title = str(ann.get("title") or "").strip() if isinstance(ann, dict) else ""
                 sum_title = str(st.get("summary") or "").strip() if isinstance(st, dict) else ""
                 clean_sum = sum_title if (sum_title and len(sum_title) <= 72 and not sum_title.lower().startswith("you are ")) else ""
                 title = ann_title or clean_sum
                 if cid and title:
                     updates[cid] = title
-            if not updates and self._titles_cache_path.exists():
+                if cid and isinstance(meta, dict):
+                    pid = str(meta.get("projectId") or "").strip()
+                    if pid:
+                        proj_updates[cid] = pid
+            if not updates and not proj_updates and self._titles_cache_path.exists():
                 return
             changed = False
+            proj_changed = False
             snapshot: Dict[str, str] = {}
+            proj_snapshot: Dict[str, str] = {}
             with self._titles_lock:
                 for cid, title in updates.items():
                     if self._session_titles.get(cid) != title:
                         self._session_titles[cid] = title
                         changed = True
+                for cid, pid in proj_updates.items():
+                    if self._session_projects.get(cid) != pid:
+                        self._session_projects[cid] = pid
+                        proj_changed = True
                 snapshot = dict(self._session_titles)
-            if changed or not self._titles_cache_path.exists():
-                self._titles_cache_path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_str = tempfile.mkstemp(
-                    dir=str(self._titles_cache_path.parent),
-                    prefix=f".{self._titles_cache_path.name}.",
-                    suffix=".tmp",
-                )
-                tmp_path = Path(tmp_str)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n")
-                    fh.flush()
-                    try:
-                        os.fsync(fh.fileno())
-                    except OSError:
-                        pass
-                for attempt in range(3):
-                    try:
-                        os.replace(tmp_path, self._titles_cache_path)
-                        tmp_path = None
-                        break
-                    except PermissionError:
-                        if attempt == 2:
-                            raise
-                        time.sleep(0.03)
+                proj_snapshot = dict(self._session_projects)
+
+            def _atomic_dump(target_p: Path, mapping: Dict[str, str]) -> Optional[float]:
+                target_p.parent.mkdir(parents=True, exist_ok=True)
+                fd_l, tmp_s = tempfile.mkstemp(dir=str(target_p.parent), prefix=f".{target_p.name}.", suffix=".tmp")
+                tp = Path(tmp_s)
                 try:
-                    self._titles_cache_mtime = self._titles_cache_path.stat().st_mtime
-                except OSError:
-                    pass
+                    with os.fdopen(fd_l, "w", encoding="utf-8") as fh_l:
+                        fh_l.write(json.dumps(mapping, indent=2, ensure_ascii=False) + "\n")
+                        fh_l.flush()
+                        try:
+                            os.fsync(fh_l.fileno())
+                        except OSError:
+                            pass
+                    for attempt in range(3):
+                        try:
+                            os.replace(tp, target_p)
+                            tp = None
+                            break
+                        except PermissionError:
+                            if attempt == 2:
+                                raise
+                            time.sleep(0.03)
+                    return target_p.stat().st_mtime
+                finally:
+                    if tp is not None:
+                        try:
+                            tp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+            if changed or not self._titles_cache_path.exists():
+                mt_t = _atomic_dump(self._titles_cache_path, snapshot)
+                if mt_t is not None:
+                    self._titles_cache_mtime = mt_t
+            if proj_changed or (proj_snapshot and not self._projects_cache_path.exists()):
+                mt_p = _atomic_dump(self._projects_cache_path, proj_snapshot)
+                if mt_p is not None:
+                    self._projects_cache_mtime = mt_p
         except Exception:
             if tmp_path is not None:
                 try:
@@ -425,7 +456,7 @@ class AntigravityAdapter(AgentAdapter):
 
     def _refresh_session_titles(self, now: float) -> None:
         """Load real Antigravity sidebar titles from local cache or non-blocking background ConversationService."""
-        # 1. Reload local title cache file if modified (commit mtime ONLY after JSON succeeds!)
+        # 1. Reload local title & project caches if modified (commit mtime ONLY after JSON succeeds!)
         try:
             if self._titles_cache_path.exists():
                 mt = self._titles_cache_path.stat().st_mtime
@@ -436,6 +467,18 @@ class AntigravityAdapter(AgentAdapter):
                         with self._titles_lock:
                             self._session_titles.update({str(k): str(v) for k, v in data.items() if v})
                     self._titles_cache_mtime = mt
+        except Exception:
+            pass
+        try:
+            if self._projects_cache_path.exists():
+                mtp = self._projects_cache_path.stat().st_mtime
+                if mtp != self._projects_cache_mtime:
+                    raw_p = self._projects_cache_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
+                    datap = json.loads(raw_p)
+                    if isinstance(datap, dict):
+                        with self._titles_lock:
+                            self._session_projects.update({str(k): str(v) for k, v in datap.items() if v})
+                    self._projects_cache_mtime = mtp
         except Exception:
             pass
 
@@ -549,11 +592,16 @@ class AntigravityAdapter(AgentAdapter):
         return top
 
     def _vote_project_from_text(self, track: _SessionTrack, text: str) -> None:
-        if not text or sum(track.project_votes.values()) >= 8:
+        if not text or sum(track.project_votes.values()) >= 120:
             return
-        for raw_proj in PROJ_PATH_RE.findall(text):
+        for m in PROJ_PATH_RE.finditer(text):
+            raw_proj = m.group(1)
+            # Ignore shared browser/tool profile paths (e.g. Projects\Agent\chrome_mcp_profile)
+            tail = text[m.end() : m.end() + 64]
+            if _SHARED_TOOL_SUBPATH_RE.search(tail):
+                continue
             proj = raw_proj.strip().rstrip(".,;:)]}")
-            if not proj or len(proj) > 40:
+            if not proj or len(proj) > 40 or "  " in proj:
                 continue
             low = proj.lower()
             if low in _IGNORED_PROJ_NAMES or _CODE_EXT_RE.search(proj):
@@ -1533,9 +1581,29 @@ class AntigravityAdapter(AgentAdapter):
             if track.is_subagent and zone == "ready" and activity != "waiting" and age > self.subagent_retire_seconds:
                 continue
 
-            raw_proj = track.inferred_project()
-            if not raw_proj and track.parent_id and track.parent_id in self._tracks:
-                raw_proj = self._tracks[track.parent_id].inferred_project()
+            # Build real Antigravity projectId -> consensus workspace-name map across all tracked sessions
+            with self._titles_lock:
+                api_pid = self._session_projects.get(track.session_id, "")
+                if not api_pid and track.parent_id:
+                    api_pid = self._session_projects.get(track.parent_id, "")
+                proj_map_snap = dict(self._session_projects)
+
+            if api_pid.lower() in _NON_PROJECT_IDS:
+                # Explicitly confirmed outside any project workspace -> standalone crew, NEVER lumped into another project!
+                raw_proj = ""
+            elif api_pid:
+                pid_votes: Counter = Counter()
+                for t_other in self._tracks.values():
+                    o_pid = proj_map_snap.get(t_other.session_id, "")
+                    if not o_pid and t_other.parent_id:
+                        o_pid = proj_map_snap.get(t_other.parent_id, "")
+                    if o_pid == api_pid:
+                        pid_votes.update(t_other.project_votes)
+                raw_proj = str(pid_votes.most_common(1)[0][0]) if pid_votes else track.inferred_project()
+            else:
+                raw_proj = track.inferred_project()
+                if not raw_proj and track.parent_id and track.parent_id in self._tracks:
+                    raw_proj = self._tracks[track.parent_id].inferred_project()
 
             safe_proj = self.privacy.sanitize_project(raw_proj)
 

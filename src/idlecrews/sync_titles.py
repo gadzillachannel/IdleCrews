@@ -49,6 +49,7 @@ def _resolve_data_root() -> str:
 
 _DATA_ROOT = _resolve_data_root()
 _CACHE_PATH = os.path.join(_DATA_ROOT, "config", "session_titles_cache.json")
+_PROJECTS_CACHE_PATH = os.path.join(_DATA_ROOT, "config", "session_projects_cache.json")
 _OVERLAY_CFG_PATH = os.path.join(_DATA_ROOT, "config", "overlay.json")
 _STAMP_PATH = os.path.join(_DATA_ROOT, "logs", ".titles_sync.stamp")
 _ACTIVE_PATH = os.path.join(_DATA_ROOT, "logs", ".idlecrews_active")
@@ -572,7 +573,7 @@ def _is_throttled(throttle_sec: float, stamp_path: str, now: float) -> bool:
         return False
 
 
-def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout: float = 1.5) -> bytes:
+def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout: float = 15.0) -> bytes:
     import socket
 
     if (
@@ -634,12 +635,34 @@ def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout
             with socket.create_connection((chost, port), timeout=timeout) as sock:
                 sock.settimeout(timeout)
                 sock.sendall(req)
+                header_end = -1
+                content_len = -1
+                is_chunked = False
+                acc = bytearray()
                 while total < max_resp:
                     buf = sock.recv(8192)
                     if not buf:
                         break
-                    chunks.append(buf)
+                    acc.extend(buf)
                     total += len(buf)
+                    if header_end < 0:
+                        sep_pos = acc.find(b"\r\n\r\n")
+                        if sep_pos >= 0:
+                            header_end = sep_pos + 4
+                            hdr_low = acc[:sep_pos].decode("latin-1", errors="ignore").lower()
+                            is_chunked = "transfer-encoding: chunked" in hdr_low
+                            for hline in hdr_low.split("\r\n"):
+                                if hline.startswith("content-length:"):
+                                    try:
+                                        content_len = int(hline.split(":", 1)[1].strip())
+                                    except ValueError:
+                                        content_len = -1
+                    if header_end >= 0:
+                        if content_len >= 0 and (len(acc) - header_end) >= content_len:
+                            break
+                        if is_chunked and acc.endswith(b"0\r\n\r\n"):
+                            break
+                chunks = [bytes(acc)]
             last_exc = None
             break
         except OSError as exc:
@@ -680,6 +703,7 @@ def sync_titles(
     cache_path: str = _CACHE_PATH,
     stamp_path: str = _STAMP_PATH,
     page_size: int = 30,
+    projects_cache_path: str = "",
 ) -> int:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     tok = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
@@ -701,7 +725,7 @@ def sync_titles(
             path="/product.v1.ConversationService/ListConversations",
             token=tok,
             body_bytes=body,
-            timeout=1.5,
+            timeout=15.0,
         )
         if not raw:
             return 0
@@ -711,33 +735,39 @@ def sync_titles(
     except Exception:
         return 0
 
-    existing = {}
-    if os.path.exists(cache_path):
-        loaded_ok = False
-        for attempt in range(3):
+    def _load_str_map(path_str: str):
+        out_map = {}
+        if not os.path.exists(path_str):
+            return True, out_map
+        for _attempt in range(3):
             try:
-                with open(cache_path, "r", encoding="utf-8-sig") as fh:
+                with open(path_str, "r", encoding="utf-8-sig") as fh:
                     raw_cache = fh.read().lstrip("\ufeff\x00")
                 if raw_cache.strip():
                     data = json.loads(raw_cache)
                     if isinstance(data, dict):
-                        existing = {str(k): str(v) for k, v in data.items() if v}
-                loaded_ok = True
-                break
+                        out_map = {str(k): str(v) for k, v in data.items() if v}
+                return True, out_map
             except FileNotFoundError:
-                loaded_ok = True
-                break
+                return True, out_map
             except PermissionError:
                 time.sleep(0.03)
             except Exception:
-                # Corrupt JSON -> start clean
-                loaded_ok = True
-                break
-        if not loaded_ok:
-            # Transient read lock -> abort write so we NEVER wipe previously cached titles!
-            return 0
+                return True, out_map
+        return False, out_map
+
+    loaded_ok, existing = _load_str_map(cache_path)
+    if not loaded_ok:
+        # Transient read lock -> abort write so we NEVER wipe previously cached titles!
+        return 0
+
+    proj_path = projects_cache_path or os.path.join(os.path.dirname(cache_path), "session_projects_cache.json")
+    proj_ok, existing_projects = _load_str_map(proj_path)
+    if not proj_ok:
+        existing_projects = {}
 
     changed = False
+    proj_changed = False
     count = 0
     raw_convs = payload.get("conversations")
     for conv in (raw_convs if isinstance(raw_convs, list) else ()):
@@ -746,6 +776,7 @@ def sync_titles(
         cid = str(conv.get("id") or "")
         ann = conv.get("annotations")
         st = conv.get("state")
+        meta = conv.get("metadata")
         ann_title = str(ann.get("title") or "").strip() if isinstance(ann, dict) else ""
         sum_title = str(st.get("summary") or "").strip() if isinstance(st, dict) else ""
         clean_sum = (
@@ -759,9 +790,16 @@ def sync_titles(
             if existing.get(cid) != title:
                 existing[cid] = title
                 changed = True
+        if cid and isinstance(meta, dict):
+            pid = str(meta.get("projectId") or "").strip()
+            if pid and existing_projects.get(cid) != pid:
+                existing_projects[cid] = pid
+                proj_changed = True
 
     if changed or not os.path.exists(cache_path):
         _atomic_write_text(cache_path, json.dumps(existing, indent=2, ensure_ascii=False) + "\n")
+    if proj_ok and (proj_changed or (existing_projects and not os.path.exists(proj_path))):
+        _atomic_write_text(proj_path, json.dumps(existing_projects, indent=2, ensure_ascii=False) + "\n")
 
     return count
 
@@ -934,7 +972,7 @@ def main() -> int:
 
     if is_worker:
         try:
-            sync_titles(throttle_sec=0.0, page_size=30)
+            sync_titles(throttle_sec=0.0, page_size=25)
         except Exception:
             pass
         return 0
@@ -965,7 +1003,7 @@ def main() -> int:
         _emit_hook_ok(event)
         return 0
 
-    n = sync_titles(throttle_sec=throttle or 0.0, page_size=100)
+    n = sync_titles(throttle_sec=throttle or 0.0, page_size=50)
     if n < 0:
         print("Throttled (recently synced).")
     else:
