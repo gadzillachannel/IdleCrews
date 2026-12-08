@@ -41,7 +41,7 @@ SUBAGENT_ID_RE = re.compile(r'"conversation_?[Ii]d"\s*:\s*"([0-9a-f-]{8,})"', re
 SENDER_RE = re.compile(r"sender=([0-9a-f-]{8,})", re.IGNORECASE)
 SENT_TO_UUID_RE = re.compile(r'Message sent to "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\.', re.IGNORECASE)
 _PEER_SEND_ERR_HINT_RE = re.compile(
-    r"(cross-project messaging|messaging is not allowed|send_message|cannot send message|failed to send message|recipient|conversation.*not found)",
+    r"(cross-project messaging|messaging is not allowed|cannot send message|failed to send message|conversation.*not found)",
     re.IGNORECASE,
 )
 BG_TASK_START_RE = re.compile(r"^Tool is running as a background task with task id:\s*([0-9a-f-]+/task-\d+)", re.IGNORECASE | re.MULTILINE)
@@ -219,8 +219,8 @@ class _SessionTrack:
     pending_cross_reads: List[str] = field(default_factory=list)
     pending_peer_messages: List[Tuple[str, float, bool]] = field(default_factory=list)
     pending_peer_replies: List[Tuple[str, float, bool]] = field(default_factory=list)
-    pending_turn_tools: List[Tuple[str, Optional[str], bool, float]] = field(default_factory=list)  # 1-to-1 with GENERIC step results
-    rejected_peer_sends: List[Tuple[str, float]] = field(default_factory=list)  # Undo cross-tick speculative target wake-ups
+    pending_turn_tools: List[Tuple[Optional[int], str, Optional[str], bool, float, Optional[float]]] = field(default_factory=list)  # (step_index, tool_name, peer_id, is_reply, ev_ts, prev_inc_ts)
+    rejected_peer_sends: List[Tuple[str, float, bool]] = field(default_factory=list)  # (peer_id, sent_ts, was_reply) to undo cross-tick speculative target wake-ups
     speculative_wake_from: Optional[str] = None
     speculative_wake_prev_detail: str = ""
     speculative_wake_prev_updated_at: float = 0.0
@@ -304,7 +304,8 @@ class AntigravityAdapter(AgentAdapter):
         self._project_cfg_cache: Dict[str, Tuple[float, str]] = {}
         self._ann_title_cache: Dict[str, Tuple[float, str]] = {}
         self._db_summary_sig: Dict[str, Tuple[float, int, float, int, Tuple[str, ...]]] = {}
-        self._db_summary_cache: Dict[str, Dict[str, Tuple[str, str, str, str]]] = {}
+        self._db_summary_cache: Dict[str, Dict[str, Tuple[str, str, str, str, str, str]]] = {}
+        self._db_has_parent_cols: Dict[str, Tuple[float, bool]] = {}
         self._sync_log_path: Path = get_logs_dir() / "sync_debug.jsonl"
         self._last_logged_state: Dict[str, Tuple[str, str, str, Optional[float], Optional[str]]] = {}
         self._titles_cache_mtime: float = -1.0
@@ -373,6 +374,15 @@ class AntigravityAdapter(AgentAdapter):
                 i += 1
         return out.decode("utf-8", errors="ignore").strip()
 
+    @staticmethod
+    def _app_root_from_transcript(transcript_path: Path) -> Optional[Path]:
+        parents = transcript_path.parents
+        if len(parents) >= 5 and parents[3].name.lower() == "brain":
+            return parents[4]
+        if len(parents) >= 3 and parents[1].name.lower() == "brain":
+            return parents[2]
+        return None
+
     def _read_annotation_title(self, app_root: Path, cid: str) -> str:
         """Read live user/sidebar title directly from <app_root>/annotations/<cid>.pbtxt (mtime-cached)."""
         if not cid or not _SAFE_PID_RE.match(cid):
@@ -387,21 +397,22 @@ class AntigravityAdapter(AgentAdapter):
         cached = self._ann_title_cache.get(key)
         if cached is not None and cached[0] == st.st_mtime:
             return cached[1]
-        title = ""
         try:
             raw = ann_path.read_text(encoding="utf-8", errors="ignore")
             m = _PBTXT_TITLE_RE.search(raw)
-            if m:
-                title = self._decode_pbtxt_string(m.group(1))
+            title = self._decode_pbtxt_string(m.group(1)) if m else ""
         except OSError:
-            title = ""
+            # Preserve last known title on transient Windows lock instead of poisoning cache with ""!
+            return cached[1] if cached is not None else ""
         self._ann_title_cache[key] = (st.st_mtime, title)
+        while len(self._ann_title_cache) > 512:
+            self._ann_title_cache.pop(next(iter(self._ann_title_cache)), None)
         return title
 
-    def _read_local_summaries_db(self, app_root: Path, cids: List[str]) -> Dict[str, Tuple[str, str, str, str]]:
+    def _read_local_summaries_db(self, app_root: Path, cids: List[str]) -> Dict[str, Tuple[str, str, str, str, str, str]]:
         """Read-only PK lookup from <app_root>/conversation_summaries.db (0ms steady-state via DB+WAL stat cache).
 
-        Returns {cid: (explicit_title, clean_preview, project_id, workspace_proj_name)}.
+        Returns {cid: (explicit_title, clean_preview, project_id, workspace_proj_name, parent_cid, agent_name)}.
         """
         if not cids:
             return {}
@@ -412,6 +423,7 @@ class AntigravityAdapter(AgentAdapter):
         except OSError:
             self._db_summary_sig.pop(root_key, None)
             self._db_summary_cache.pop(root_key, None)
+            self._db_has_parent_cols.pop(root_key, None)
             return {}
         wal_path = app_root / "conversation_summaries.db-wal"
         try:
@@ -426,23 +438,45 @@ class AntigravityAdapter(AgentAdapter):
             return self._db_summary_cache.get(root_key, {})
 
         base_uri = db_path.resolve().as_uri()
-        conn: Optional[sqlite3.Connection] = None
-        result: Dict[str, Tuple[str, str, str, str]] = {}
+        placeholders = ",".join("?" for _ in sorted_cids)
+
+        def _query_uri(uri: str) -> List[tuple]:
+            conn = sqlite3.connect(uri, uri=True, timeout=0.25)
+            try:
+                cached_cols = self._db_has_parent_cols.get(root_key)
+                if cached_cols is not None and cached_cols[0] == db_st.st_mtime:
+                    has_parent = cached_cols[1]
+                else:
+                    cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+                    has_parent = "parent_conversation_id" in cols and "agent_name" in cols
+                    self._db_has_parent_cols[root_key] = (db_st.st_mtime, has_parent)
+                if has_parent:
+                    sql = (
+                        f"SELECT conversation_id, title, preview, project_id, workspace_uris, parent_conversation_id, agent_name "
+                        f"FROM conversation_summaries WHERE conversation_id IN ({placeholders})"
+                    )
+                else:
+                    sql = (
+                        f"SELECT conversation_id, title, preview, project_id, workspace_uris "
+                        f"FROM conversation_summaries WHERE conversation_id IN ({placeholders})"
+                    )
+                return conn.execute(sql, sorted_cids).fetchall()
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        result: Dict[str, Tuple[str, str, str, str, str, str]] = {}
         try:
             try:
-                conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=0.25)
+                rows = _query_uri(f"{base_uri}?mode=ro")
             except sqlite3.OperationalError:
                 if wal_size == 0:
-                    conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True, timeout=0.25)
+                    rows = _query_uri(f"{base_uri}?mode=ro&immutable=1")
                 else:
                     raise
-            placeholders = ",".join("?" for _ in sorted_cids)
-            cur = conn.execute(
-                f"SELECT conversation_id, title, preview, project_id, workspace_uris "
-                f"FROM conversation_summaries WHERE conversation_id IN ({placeholders})",
-                sorted_cids,
-            )
-            for row in cur.fetchall():
+            for row in rows:
                 r_cid = str(row[0] or "")
                 if not r_cid:
                     continue
@@ -468,16 +502,12 @@ class AntigravityAdapter(AgentAdapter):
                                         break
                     except Exception:
                         ws_proj = self._uri_basename(raw_ws)
-                result[r_cid] = (r_title, clean_prev, r_pid, ws_proj)
+                r_parent = str(row[5] or "").strip() if len(row) > 5 else ""
+                r_agent = str(row[6] or "").strip() if len(row) > 6 else ""
+                result[r_cid] = (r_title, clean_prev, r_pid, ws_proj, r_parent, r_agent)
         except Exception:
             # Fail-open on transient lock/schema mismatch: preserve last good cache instead of wiping names!
             return self._db_summary_cache.get(root_key, {})
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
         self._db_summary_sig[root_key] = sig
         self._db_summary_cache[root_key] = result
@@ -491,7 +521,7 @@ class AntigravityAdapter(AgentAdapter):
         raw_name = str(data.get("name") or "").strip()
         if raw_name and raw_name.lower() not in ("outside of project", "outside-of-project", "none", "default"):
             return raw_name
-        # Fallback: basename of folderUri (top-level or inside projectResources.resources[])
+        # Fallback: basename of folderUri (top-level or inside projectResources.resources[] / gitFolder)
         uris: List[str] = []
         top_uri = data.get("folderUri")
         if isinstance(top_uri, str) and top_uri.strip():
@@ -503,6 +533,8 @@ class AntigravityAdapter(AgentAdapter):
                 for item in res_list:
                     if isinstance(item, dict):
                         u = item.get("folderUri") or item.get("uri")
+                        if not u and isinstance(item.get("gitFolder"), dict):
+                            u = item["gitFolder"].get("folderUri") or item["gitFolder"].get("uri")
                         if isinstance(u, str) and u.strip():
                             uris.append(u.strip())
         for uri in uris:
@@ -529,7 +561,8 @@ class AntigravityAdapter(AgentAdapter):
             data = json.loads(cfg_path.read_text(encoding="utf-8", errors="ignore"))
             resolved = self._extract_project_name_from_config(data)
         except Exception:
-            resolved = ""
+            # Preserve prior cached project name on transient lock/partial write!
+            return cached[1] if cached is not None else ""
         self._project_cfg_cache[pid] = (st.st_mtime, resolved)
         return resolved
 
@@ -590,7 +623,6 @@ class AntigravityAdapter(AgentAdapter):
 
     def _fetch_api_titles_bg(self, addr: str, tok: str) -> None:
         """Non-blocking background title sync so slow/closed LS ports NEVER stall poll() or server._lock!"""
-        tmp_path: Optional[Path] = None
         try:
             parsed = self._parse_loopback_addr(addr)
             if parsed is None or "\r" in tok or "\n" in tok:
@@ -680,17 +712,15 @@ class AntigravityAdapter(AgentAdapter):
             if changed or not self._titles_cache_path.exists():
                 mt_t = _atomic_dump(self._titles_cache_path, snapshot)
                 if mt_t is not None:
-                    self._titles_cache_mtime = mt_t
+                    with self._titles_lock:
+                        self._titles_cache_mtime = mt_t
             if proj_changed or (proj_snapshot and not self._projects_cache_path.exists()):
                 mt_p = _atomic_dump(self._projects_cache_path, proj_snapshot)
                 if mt_p is not None:
-                    self._projects_cache_mtime = mt_p
+                    with self._titles_lock:
+                        self._projects_cache_mtime = mt_p
         except Exception:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            pass
         finally:
             with self._titles_lock:
                 self._titles_fetching = False
@@ -701,29 +731,34 @@ class AntigravityAdapter(AgentAdapter):
         try:
             if self._titles_cache_path.exists():
                 mt = self._titles_cache_path.stat().st_mtime
-                if mt != self._titles_cache_mtime:
+                with self._titles_lock:
+                    cur_mt = self._titles_cache_mtime
+                if mt != cur_mt:
                     raw_txt = self._titles_cache_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
                     data = json.loads(raw_txt)
                     if isinstance(data, dict):
                         with self._titles_lock:
-                            self._session_titles.update({str(k): str(v) for k, v in data.items() if v})
-                    self._titles_cache_mtime = mt
+                            self._session_titles = {str(k): str(v) for k, v in data.items() if v}
+                            self._titles_cache_mtime = mt
         except Exception:
             pass
         try:
             if self._projects_cache_path.exists():
                 mtp = self._projects_cache_path.stat().st_mtime
-                if mtp != self._projects_cache_mtime:
+                with self._titles_lock:
+                    cur_mtp = self._projects_cache_mtime
+                if mtp != cur_mtp:
                     raw_p = self._projects_cache_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
                     datap = json.loads(raw_p)
                     if isinstance(datap, dict):
                         with self._titles_lock:
                             self._session_projects = {str(k): str(v) for k, v in datap.items() if v}
-                    self._projects_cache_mtime = mtp
-            elif self._projects_cache_mtime != -1.0:
+                            self._projects_cache_mtime = mtp
+            else:
                 with self._titles_lock:
-                    self._session_projects = {}
-                self._projects_cache_mtime = -1.0
+                    if self._projects_cache_mtime != -1.0:
+                        self._session_projects = {}
+                        self._projects_cache_mtime = -1.0
         except Exception:
             pass
 
@@ -867,6 +902,36 @@ class AntigravityAdapter(AgentAdapter):
         except Exception:
             pass
 
+    @staticmethod
+    def _is_raw_tool_meta_prefix(prefix: str) -> bool:
+        return (
+            "Command output:" not in prefix
+            and "Showing lines " not in prefix
+            and "The tool's output was truncated" not in prefix
+        )
+
+    @staticmethod
+    def _reset_ephemeral_turn_state(track: _SessionTrack) -> None:
+        track.pending_turn_tools.clear()
+        track.pending_subagent_queue.clear()
+        track.pending_cross_reads.clear()
+        track.pending_peer_messages.clear()
+        track.pending_peer_replies.clear()
+        track.rejected_peer_sends.clear()
+        track.active_subagents.clear()
+        track.active_bg_tasks.clear()
+        track.awaiting_peers.clear()
+        track.recent_incoming_senders.clear()
+        track.recent_sent_peers.clear()
+        track.last_replied_peer_ts.clear()
+        track.consulting_peer_id = None
+        track.consulting_since = 0.0
+        track.answering_peer_id = None
+        track.answering_since = 0.0
+        track.speculative_wake_from = None
+        track.ignore_next_daemon_bg = 0
+        track.turn_text_finished = False
+
     def _rollback_failed_peer_send(
         self,
         track: _SessionTrack,
@@ -874,30 +939,60 @@ class AntigravityAdapter(AgentAdapter):
         is_reply: bool,
         sent_ts: float,
         now: float,
+        prev_inc_ts: Optional[float] = None,
     ) -> None:
         """Cancel fake peer consultation/reply state when Antigravity rejects send_message."""
+        still_has_other_send = any(
+            item[1] == "send_message" and item[2] == recipient and item[3] == is_reply
+            for item in track.pending_turn_tools
+        )
         if is_reply:
-            track.pending_peer_replies = [
-                item for item in track.pending_peer_replies
-                if not (item[0] == recipient and abs(item[1] - sent_ts) <= 1.0)
-            ]
-            if abs(track.last_replied_peer_ts.get(recipient, -9999.0) - sent_ts) <= 1.0:
-                track.last_replied_peer_ts.pop(recipient, None)
+            removed_one = False
+            kept_rep: List[Tuple[str, float, bool]] = []
+            for item in track.pending_peer_replies:
+                if not removed_one and item[0] == recipient and abs(item[1] - sent_ts) <= 1.0:
+                    removed_one = True
+                    continue
+                kept_rep.append(item)
+            track.pending_peer_replies = kept_rep
+            has_remaining_rep = still_has_other_send or any(
+                item[0] == recipient and abs(item[1] - sent_ts) <= 1.0 for item in kept_rep
+            )
+            if not has_remaining_rep:
+                if abs(track.last_replied_peer_ts.get(recipient, -9999.0) - sent_ts) <= 1.0:
+                    track.last_replied_peer_ts.pop(recipient, None)
+                if prev_inc_ts is not None:
+                    track.recent_incoming_senders[recipient] = prev_inc_ts
+                track.rejected_peer_sends.append((recipient, sent_ts, True))
         else:
-            track.pending_peer_messages = [
-                item for item in track.pending_peer_messages
-                if not (item[0] == recipient and abs(item[1] - sent_ts) <= 1.0)
-            ]
-            if abs(track.awaiting_peers.get(recipient, -9999.0) - sent_ts) <= 1.0:
-                track.awaiting_peers.pop(recipient, None)
-            if abs(track.recent_sent_peers.get(recipient, -9999.0) - sent_ts) <= 1.0:
-                track.recent_sent_peers.pop(recipient, None)
-            if track.consulting_peer_id == recipient:
-                track.consulting_peer_id = None
-                track.consulting_since = 0.0
-            track.rejected_peer_sends.append((recipient, sent_ts))
+            removed_one = False
+            kept_msg: List[Tuple[str, float, bool]] = []
+            for item in track.pending_peer_messages:
+                if not removed_one and item[0] == recipient and abs(item[1] - sent_ts) <= 1.0:
+                    removed_one = True
+                    continue
+                kept_msg.append(item)
+            track.pending_peer_messages = kept_msg
+            has_remaining_msg = still_has_other_send or any(
+                item[0] == recipient and abs(item[1] - sent_ts) <= 1.0 for item in kept_msg
+            )
+            if not has_remaining_msg:
+                if abs(track.awaiting_peers.get(recipient, -9999.0) - sent_ts) <= 1.0:
+                    track.awaiting_peers.pop(recipient, None)
+                if abs(track.recent_sent_peers.get(recipient, -9999.0) - sent_ts) <= 1.0:
+                    track.recent_sent_peers.pop(recipient, None)
+                if track.consulting_peer_id == recipient:
+                    if track.awaiting_peers:
+                        next_peer, next_ts = max(track.awaiting_peers.items(), key=lambda kv: kv[1])
+                        track.consulting_peer_id = next_peer
+                        track.consulting_since = next_ts
+                    else:
+                        track.consulting_peer_id = None
+                        track.consulting_since = 0.0
+                track.rejected_peer_sends.append((recipient, sent_ts, False))
 
         if track.tool == "send_message" and not track.consulting_peer_id and not track.awaiting_peers:
+            track.zone = "working"
             track.activity = "thinking"
             track.last_tool_activity = "thinking"
             track.raw_detail = "Message blocked · rethinking"
@@ -951,6 +1046,7 @@ class AntigravityAdapter(AgentAdapter):
             track.turn_text_finished = False
             track.ignore_next_daemon_bg = 0
             track.pending_turn_tools.clear()
+            track.pending_subagent_queue.clear()
             # New direct user prompt ends any previous peer wait/reply context
             track.consulting_peer_id = None
             track.consulting_since = 0.0
@@ -980,6 +1076,10 @@ class AntigravityAdapter(AgentAdapter):
                 track.model = str(ev.get("model"))
             track.ignore_next_daemon_bg = 0
             track.pending_turn_tools.clear()
+            track.pending_subagent_queue.clear()
+
+            raw_si = ev.get("step_index")
+            base_si = int(raw_si) if isinstance(raw_si, int) and not isinstance(raw_si, bool) else None
 
             if tool_calls:
                 track.turn_steps += 1
@@ -990,11 +1090,13 @@ class AntigravityAdapter(AgentAdapter):
                 replied_peers_this_turn: List[str] = []
                 seen_cross_reads_this_turn: set[str] = set()
                 spawned_this_turn = False
-                for tc in tool_calls:
+                for idx_tc, tc in enumerate(tool_calls):
                     tname = str(tc.get("name") or "")
                     targs = tc.get("args") or {}
+                    exp_si = (base_si + 1 + idx_tc) if base_si is not None else None
                     send_peer_rec: Optional[str] = None
                     send_is_reply = False
+                    send_prev_inc_ts: Optional[float] = None
                     if isinstance(targs, dict):
                         for v in targs.values():
                             self._vote_project_from_text(track, str(v))
@@ -1008,10 +1110,9 @@ class AntigravityAdapter(AgentAdapter):
                         fpath = _clean_unquote(targs.get("Path") or targs.get("AbsolutePath"))
                         bm = BRAIN_UUID_RE.search(fpath)
                         if bm and bm.group(1).lower() != track.session_id.lower() and "transcript" in fpath.lower():
-                            target_cid = bm.group(1)
-                            target_key = target_cid.lower()
-                            if target_key not in seen_cross_reads_this_turn:
-                                seen_cross_reads_this_turn.add(target_key)
+                            target_cid = bm.group(1).lower()
+                            if target_cid not in seen_cross_reads_this_turn:
+                                seen_cross_reads_this_turn.add(target_cid)
                                 if is_live_ev:
                                     track.pending_cross_reads.append(target_cid)
                     elif tname == "invoke_subagent" and isinstance(targs, dict):
@@ -1064,6 +1165,7 @@ class AntigravityAdapter(AgentAdapter):
                             )
                             send_peer_rec = rcp
                             send_is_reply = is_reply
+                            send_prev_inc_ts = inc_ts
                             if is_reply:
                                 replied_peers_this_turn.append(rcp)
                                 track.recent_incoming_senders.pop(rcp, None)
@@ -1073,7 +1175,7 @@ class AntigravityAdapter(AgentAdapter):
                                 sent_peers_this_turn.append(rcp)
                                 track.awaiting_peers[rcp] = ev_ts
                                 track.pending_peer_messages.append((rcp, ev_ts, is_live_ev))
-                    track.pending_turn_tools.append((tname, send_peer_rec, send_is_reply, ev_ts))
+                    track.pending_turn_tools.append((exp_si, tname, send_peer_rec, send_is_reply, ev_ts, send_prev_inc_ts))
 
                 # Pick primary visual tool (skip pure meta-update if a concrete action is in parallel)
                 primary = tool_calls[-1]
@@ -1158,7 +1260,7 @@ class AntigravityAdapter(AgentAdapter):
                         pid: ts for pid, ts in track.recent_sent_peers.items()
                         if -5.0 <= (ev_ts - ts) <= 300.0
                     }
-                    if len(sent_peers_this_turn) == 1 and not spawned_this_turn and len(track.awaiting_peers) == 1:
+                    if len(set(sent_peers_this_turn)) == 1 and not spawned_this_turn and len(track.awaiting_peers) == 1:
                         only_peer = sent_peers_this_turn[0]
                         track.consulting_peer_id = only_peer
                         track.consulting_since = ev_ts
@@ -1187,7 +1289,7 @@ class AntigravityAdapter(AgentAdapter):
                         track.zone = "working"
                         track.turn_text_finished = True
                         track.raw_detail = "Waiting for peer reply"
-                    elif active_await and not track.answering_peer_id:
+                    elif active_await:
                         track.activity = "communicating"
                         track.zone = "working"
                         track.turn_text_finished = True
@@ -1230,54 +1332,82 @@ class AntigravityAdapter(AgentAdapter):
             return
 
         if ev_type == "GENERIC":
-            is_raw_meta_head = ("Command output:" not in content[:140]) and ("Showing lines " not in content[:140])
+            # Note: real Antigravity GENERIC headers have 156+ chars of doubled Created/Completed timestamps,
+            # so check up to 600 chars AND exact pre-match prefixes for tool-output markers!
+            is_raw_meta_head = self._is_raw_tool_meta_prefix(content[:600])
             ev_status = str(ev.get("status") or "").strip().upper()
             ev_error = str(ev.get("error") or "").strip()
+            err_pos = content.find("Encountered error in step execution:")
+            has_meta_step_err = 0 <= err_pos < 600 and self._is_raw_tool_meta_prefix(content[:err_pos])
             is_step_error = (
                 bool(ev_error)
                 or ev_status in ("ERROR", "FAILED", "STEP_STATUS_ERROR")
-                or (is_raw_meta_head and "Encountered error in step execution:" in content[:300])
+                or has_meta_step_err
             )
             if not is_step_error:
                 track.tasks_done += 1
+            matched_tool_name = ""
             if track.pending_turn_tools:
-                sent_ok_m = SENT_TO_UUID_RE.search(content) if (is_raw_meta_head and not is_step_error) else None
-                matched_entry: Optional[Tuple[str, Optional[str], bool, float]] = None
-                if sent_ok_m:
-                    ok_uuid = sent_ok_m.group(1).lower()
+                gen_si = ev.get("step_index")
+                gen_si_int = int(gen_si) if isinstance(gen_si, int) and not isinstance(gen_si, bool) else None
+                matched_entry: Optional[Tuple[Optional[int], str, Optional[str], bool, float, Optional[float]]] = None
+                # Priority 1: Exact step_index correlation (100% accurate even on out-of-order parallel completion!)
+                if gen_si_int is not None:
                     for idx_t, item in enumerate(track.pending_turn_tools):
-                        if item[0] == "send_message" and item[1] and item[1].lower() == ok_uuid:
+                        if item[0] == gen_si_int:
                             matched_entry = track.pending_turn_tools.pop(idx_t)
                             break
-                if matched_entry is None:
-                    err_blob = f"{ev_error}\n{content[:320]}"
-                    if is_step_error and track.pending_turn_tools[0][0] != "send_message" and _PEER_SEND_ERR_HINT_RE.search(err_blob):
+                # Priority 2: Explicit "Message sent to <uuid>." in raw tool metadata (not inside file/command output!)
+                if matched_entry is None and not is_step_error:
+                    sent_ok_m = SENT_TO_UUID_RE.search(content)
+                    if sent_ok_m and self._is_raw_tool_meta_prefix(content[: sent_ok_m.start()]):
+                        ok_uuid = sent_ok_m.group(1).lower()
                         for idx_t, item in enumerate(track.pending_turn_tools):
-                            if item[0] == "send_message":
+                            if item[1] == "send_message" and item[2] and item[2].lower() == ok_uuid:
+                                matched_entry = track.pending_turn_tools.pop(idx_t)
+                                break
+                # Priority 3: Specific messaging error hint when step_index absent, else FIFO
+                if matched_entry is None:
+                    err_blob = f"{ev_error}\n{content[:360]}"
+                    if is_step_error and track.pending_turn_tools[0][1] != "send_message" and _PEER_SEND_ERR_HINT_RE.search(err_blob):
+                        for idx_t, item in enumerate(track.pending_turn_tools):
+                            if item[1] == "send_message":
                                 matched_entry = track.pending_turn_tools.pop(idx_t)
                                 break
                     if matched_entry is None:
                         matched_entry = track.pending_turn_tools.pop(0)
-                if is_step_error and matched_entry[0] == "send_message" and matched_entry[1]:
+                matched_tool_name = matched_entry[1]
+                if is_step_error and matched_entry[1] == "send_message" and matched_entry[2]:
                     self._rollback_failed_peer_send(
                         track,
-                        recipient=matched_entry[1],
-                        is_reply=matched_entry[2],
-                        sent_ts=matched_entry[3],
+                        recipient=matched_entry[2],
+                        is_reply=matched_entry[3],
+                        sent_ts=matched_entry[4],
                         now=now,
+                        prev_inc_ts=matched_entry[5],
                     )
+                elif is_step_error and matched_entry[1] in ("invoke_subagent", "swarm") and track.pending_subagent_queue:
+                    track.pending_subagent_queue.pop(0)
             for bg_m in BG_TASK_START_RE.finditer(content):
                 tid = bg_m.group(1)
                 prefix = content[: bg_m.start()]
                 is_own_task = tid.lower().startswith(track.session_id.lower() + "/")
-                is_raw_tool_meta = ("Command output:" not in prefix) and ("Showing lines " not in prefix)
-                if is_own_task and is_raw_tool_meta:
+                if is_own_task and self._is_raw_tool_meta_prefix(prefix):
                     if track.ignore_next_daemon_bg > 0:
                         track.ignore_next_daemon_bg -= 1
                     else:
                         track.active_bg_tasks[tid] = now if is_live_ev else ev_ts
-            is_sub_created = is_raw_meta_head and ("Created the following subagent" in content) and bool(track.pending_subagent_queue)
-            has_pending_swarm = is_raw_meta_head and bool(track.pending_subagent_queue and track.pending_subagent_queue[0][1] == "swarm")
+            sub_pos = content.find("Created the following subagent")
+            is_sub_created = (
+                0 <= sub_pos < 600
+                and self._is_raw_tool_meta_prefix(content[:sub_pos])
+                and bool(track.pending_subagent_queue)
+            )
+            has_pending_swarm = (
+                is_raw_meta_head
+                and (not matched_tool_name or matched_tool_name == "swarm")
+                and bool(track.pending_subagent_queue and track.pending_subagent_queue[0][1] == "swarm")
+            )
             if is_sub_created or has_pending_swarm:
                 sub_matches = list(SUBAGENT_ID_RE.finditer(content))
                 if sub_matches:
@@ -1316,6 +1446,23 @@ class AntigravityAdapter(AgentAdapter):
             return
 
         if ev_type == "SYSTEM_MESSAGE":
+            if "all your subagents and background tasks have been stopped" in content.lower():
+                stopped_ids = set(track.active_subagents.keys())
+                track.active_subagents.clear()
+                track.active_bg_tasks.clear()
+                # Also retire any child tracks of this captain that were killed mid-turn by the server restart!
+                for cid_c, ctr in self._tracks.items():
+                    if ctr.is_subagent and (ctr.parent_id == track.session_id or cid_c in stopped_ids):
+                        if ctr.updated_at <= ev_ts + 1.0:
+                            ctr.zone = "ready"
+                            ctr.activity = "idle"
+                            ctr.raw_detail = "Stopped by restart"
+                if track.turn_text_finished and not track.consulting_peer_id and not track.awaiting_peers:
+                    track.zone = "ready"
+                    track.activity = "idle"
+                    track.raw_detail = "Finished & ready at hub"
+                    track.turn_text_finished = False
+                return
             # Check sender header BEFORE generic BG_TASK_DONE_RE so peer messages mentioning "Task id" never hijack peer replies!
             m = SENDER_RE.search(content)
             sender_id = m.group(1) if m else ""
@@ -1404,33 +1551,32 @@ class AntigravityAdapter(AgentAdapter):
             track.total_output_tokens = 0
             track.total_cache_read_tokens = 0
             track.tasks_done = 0
-            track.active_subagents.clear()
-            track.active_bg_tasks.clear()
-            track.awaiting_peers.clear()
-            track.turn_text_finished = False
+            self._reset_ephemeral_turn_state(track)
             track.emitted_initial = False
             track.partial_eof_size = -1
 
         MAX_READ_BYTES = 2 * 1024 * 1024
         emit_pulses = track.emitted_initial
+        head_only_bytes = b""
         try:
             with open(track.transcript_path, "rb") as fh:
                 # Guard huge 50-500MB transcripts on BOTH cold start AND massive catch-up bursts (Demo->Live, sleep/wake)!
                 if track.offset == 0 and size > MAX_READ_BYTES:
                     head = fh.read(32768)
                     head_nl = head.rfind(b"\n")
-                    head = head[: head_nl + 1] if head_nl != -1 else b""
+                    head_only_bytes = head[: head_nl + 1] if head_nl != -1 else b""
                     tail_start = max(32768, size - 512 * 1024)
                     fh.seek(tail_start)
                     tail = fh.read(512 * 1024 + 4096)
                     first_nl = tail.find(b"\n")
                     if first_nl != -1:
                         tail = tail[first_nl + 1 :]
-                    chunk = head + tail
+                    chunk = tail
                     new_offset = fh.tell()
                     emit_pulses = False
                 elif (size - track.offset) > MAX_READ_BYTES:
-                    # Huge incremental backlog (>2MB) -> jump straight to last 512KB tail without OOM/CPU freeze!
+                    # Huge incremental backlog (>2MB) -> reset ephemeral queues and jump straight to last 512KB tail!
+                    self._reset_ephemeral_turn_state(track)
                     tail_start = max(track.offset, size - 512 * 1024)
                     fh.seek(tail_start)
                     tail = fh.read(512 * 1024 + 4096)
@@ -1446,6 +1592,25 @@ class AntigravityAdapter(AgentAdapter):
                     new_offset = fh.tell()
         except OSError:
             return
+
+        # Extract ONLY static title & initial project votes from skipped head (NEVER replay stateful turn queues across MBs!)
+        if head_only_bytes:
+            for hline in head_only_bytes.decode("utf-8", errors="ignore").split("\n"):
+                hline = hline.strip()
+                if not hline:
+                    continue
+                try:
+                    hev = json.loads(hline.lstrip("\ufeff\x00"))
+                except Exception:
+                    continue
+                if not isinstance(hev, dict):
+                    continue
+                hcontent = str(hev.get("content") or "")
+                self._vote_project_from_text(track, hcontent)
+                if not track.raw_title and str(hev.get("type") or "") == "USER_INPUT":
+                    hm = USER_REQ_RE.search(hcontent)
+                    if hm:
+                        track.raw_title = hm.group(1).strip()
 
         # Mid-write partial JSONL protection: NEVER advance offset past an incomplete trailing line!
         if chunk and not chunk.endswith(b"\n"):
@@ -1544,6 +1709,31 @@ class AntigravityAdapter(AgentAdapter):
                 elif not is_active_sub and ((now - spawned_at) > 120.0 or (now - spawned_at) < -5.0):
                     self._child_meta.pop(cid, None)
 
+        # Read-only live local Antigravity metadata BEFORE subagent/peer resolution so parent_conversation_id & live titles
+        # link accurately even on cold start of multi-MB parents (0 hooks, 0 API tokens required!).
+        live_ann_titles: Dict[str, str] = {}
+        live_db_meta: Dict[str, Tuple[str, str, str, str, str, str]] = {}
+        cids_by_root: Dict[Path, List[str]] = {}
+        for cid in list(active_ids):
+            tr_r = self._tracks[cid]
+            app_root = self._app_root_from_transcript(tr_r.transcript_path)
+            if app_root is not None:
+                cids_by_root.setdefault(app_root, []).append(cid)
+                if tr_r.parent_id and tr_r.parent_id not in active_ids:
+                    cids_by_root[app_root].append(tr_r.parent_id)
+                ann_t = self._read_annotation_title(app_root, cid)
+                if ann_t:
+                    live_ann_titles[cid] = ann_t
+        for app_root, root_cids in cids_by_root.items():
+            db_rows = self._read_local_summaries_db(app_root, root_cids)
+            if db_rows:
+                live_db_meta.update(db_rows)
+        # Hydrate authoritative parent_conversation_id / agent_name from SQLite for cold-started subagents
+        for r_cid, (_rt, _rp, _rpid, _rws, r_parent, r_agent) in live_db_meta.items():
+            if r_parent and r_parent != r_cid and r_cid not in self._child_meta:
+                lbl = r_agent or "Subagent"
+                self._child_meta[r_cid] = (r_parent, lbl, lbl, now)
+
         for cid, track in self._tracks.items():
             if cid in self._child_meta:
                 meta = self._child_meta[cid]
@@ -1577,8 +1767,12 @@ class AntigravityAdapter(AgentAdapter):
             if cid not in active_ids and (now - tr.updated_at) > 7200.0
         ]
         for cid in stale_tracks:
-            self._tracks.pop(cid, None)
+            evicted = self._tracks.pop(cid, None)
             self._last_logged_state.pop(cid, None)
+            if evicted is not None:
+                ev_root = self._app_root_from_transcript(evicted.transcript_path)
+                if ev_root is not None:
+                    self._ann_title_cache.pop(str(ev_root / "annotations" / f"{cid}.pbtxt"), None)
 
         # Ensure any peer target of a live send_message is loaded on stage even if it was quiet > lookback_seconds!
         def _ensure_peer_loaded(peer_id: str) -> Optional[_SessionTrack]:
@@ -1613,14 +1807,15 @@ class AntigravityAdapter(AgentAdapter):
         for cid in list(active_ids):
             tr_rej = self._tracks[cid]
             while tr_rej.rejected_peer_sends:
-                rej_peer, _rej_ts = tr_rej.rejected_peer_sends.pop(0)
+                rej_peer, _rej_ts, was_rep = tr_rej.rejected_peer_sends.pop(0)
                 tgt = self._tracks.get(rej_peer)
                 if tgt is None:
                     continue
-                tgt.recent_incoming_senders.pop(cid, None)
-                if tgt.answering_peer_id == cid:
-                    tgt.answering_peer_id = None
-                    tgt.answering_since = 0.0
+                if not was_rep:
+                    tgt.recent_incoming_senders.pop(cid, None)
+                    if tgt.answering_peer_id == cid:
+                        tgt.answering_peer_id = None
+                        tgt.answering_since = 0.0
                 if tgt.speculative_wake_from == cid:
                     tgt.speculative_wake_from = None
                     tgt.zone = "ready"
@@ -1694,6 +1889,10 @@ class AntigravityAdapter(AgentAdapter):
                         target.consulting_peer_id = None
                         target.consulting_since = 0.0
                     if was_live:
+                        if target.zone == "ready":
+                            target.speculative_wake_from = cid
+                            target.speculative_wake_prev_detail = target.raw_detail
+                            target.speculative_wake_prev_updated_at = target.updated_at
                         target.zone = "working"
                         target.activity = "thinking"
                         target.turn_text_finished = False
@@ -1760,6 +1959,10 @@ class AntigravityAdapter(AgentAdapter):
                         target.consulting_peer_id = None
                         target.consulting_since = 0.0
                     if was_live:
+                        if target.zone == "ready":
+                            target.speculative_wake_from = cid
+                            target.speculative_wake_prev_detail = target.raw_detail
+                            target.speculative_wake_prev_updated_at = target.updated_at
                         target.zone = "working"
                         target.activity = "thinking"
                         target.turn_text_finished = False
@@ -1780,16 +1983,18 @@ class AntigravityAdapter(AgentAdapter):
                     )
 
         # Convert pending cross-session transcript reads into live peer vs offline Archive Totem walks!
+        active_ids_low = {aid.lower(): aid for aid in active_ids}
         for cid in list(active_ids):
             track = self._tracks[cid]
             while track.pending_cross_reads:
                 tgt = track.pending_cross_reads.pop(0)
-                if tgt in active_ids:
+                matched_live = active_ids_low.get(tgt.lower())
+                if matched_live:
                     pulses.append(
                         CommPulse(
                             id=self._next_pulse_id(),
                             from_id=cid,
-                            to_id=tgt,
+                            to_id=matched_live,
                             kind="ask_live",
                             label="peer",
                             created_at=now,
@@ -1824,24 +2029,21 @@ class AntigravityAdapter(AgentAdapter):
                 live_children_by_parent.setdefault(ctr.parent_id, []).append(ctr)
 
         crews: List[CrewMember] = []
-        # Read-only live local Antigravity metadata (annotations/<cid>.pbtxt + conversation_summaries.db)
-        # Works 100% zero-config even without hooks or LS API tokens, updating immediately on session creation/rename!
-        live_ann_titles: Dict[str, str] = {}
-        live_db_meta: Dict[str, Tuple[str, str, str, str]] = {}
-        cids_by_root: Dict[Path, List[str]] = {}
+        # Refresh metadata for any extra peer sessions loaded mid-poll by _ensure_peer_loaded()
+        extra_by_root: Dict[Path, List[str]] = {}
         for cid in active_ids:
-            tr_r = self._tracks[cid]
-            parents = tr_r.transcript_path.parents
-            if len(parents) >= 5 and parents[3].name.lower() == "brain":
-                app_root = parents[4]
-                cids_by_root.setdefault(app_root, []).append(cid)
-                if tr_r.parent_id and tr_r.parent_id not in active_ids:
-                    cids_by_root[app_root].append(tr_r.parent_id)
-                ann_t = self._read_annotation_title(app_root, cid)
-                if ann_t:
-                    live_ann_titles[cid] = ann_t
-        for app_root, root_cids in cids_by_root.items():
-            db_rows = self._read_local_summaries_db(app_root, root_cids)
+            if cid not in live_db_meta:
+                tr_r = self._tracks[cid]
+                app_root = self._app_root_from_transcript(tr_r.transcript_path)
+                if app_root is not None:
+                    extra_by_root.setdefault(app_root, []).append(cid)
+                    ann_t = self._read_annotation_title(app_root, cid)
+                    if ann_t:
+                        live_ann_titles[cid] = ann_t
+        for app_root, root_cids in extra_by_root.items():
+            # Include existing root cids so cache signature remains stable
+            all_rc = list(cids_by_root.get(app_root, [])) + root_cids
+            db_rows = self._read_local_summaries_db(app_root, all_rc)
             if db_rows:
                 live_db_meta.update(db_rows)
 
@@ -1850,7 +2052,7 @@ class AntigravityAdapter(AgentAdapter):
             proj_map_snap = dict(self._session_projects)
             titles_snap = dict(self._session_titles)
         # Live local SQLite project_id takes priority over potentially stale session_projects_cache.json
-        for r_cid, (_rt, _rp, r_pid, _rws) in live_db_meta.items():
+        for r_cid, (_rt, _rp, r_pid, _rws, _rpar, _rag) in live_db_meta.items():
             if r_pid:
                 proj_map_snap[r_cid] = r_pid
 
@@ -1981,15 +2183,24 @@ class AntigravityAdapter(AgentAdapter):
                 track.turn_text_finished = False
 
             has_async_wait = bool(live_children or track.active_subagents or track.active_bg_tasks)
-            decay_limit = 600.0 if has_async_wait else (240.0 if (track.consulting_peer_id or track.answering_peer_id or peer_wait_expired) else self.idle_decay_seconds)
-            if age > decay_limit and zone != "ready":
+            decay_limit = 600.0 if has_async_wait else (240.0 if (track.consulting_peer_id or track.answering_peer_id) else self.idle_decay_seconds)
+            expired_peer_idle = bool(
+                peer_wait_expired
+                and not has_async_wait
+                and (age >= 240.0 or ((track.turn_text_finished or track.activity == "communicating") and age > 15.0))
+            )
+            if (age > decay_limit or expired_peer_idle) and zone != "ready":
                 activity = "idle"
                 zone = "ready"
+                raw_detail = "Finished & ready at hub"
                 track.activity = "idle"
                 track.zone = "ready"
+                track.raw_detail = raw_detail
+                track.tool = ""
                 track.turn_text_finished = False
                 track.consulting_peer_id = None
                 track.answering_peer_id = None
+                track.awaiting_peers.clear()
                 track.active_subagents.clear()
                 track.active_bg_tasks.clear()
 

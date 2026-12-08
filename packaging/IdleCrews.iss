@@ -2,7 +2,7 @@
 ; Installs to %LOCALAPPDATA%\Programs\IdleCrews (ZERO Administrator UAC prompt required!)
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.2"
 #endif
 
 #define AppName "IdleCrews"
@@ -53,3 +53,50 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Gracefully stop any running overlay and cleanly remove optional IDE hooks (zero external Python required!)
+Filename: "{app}\{#AppExeName}"; Parameters: "--uninstall-cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "IdleCrewsCleanupHooks"
+
+[Code]
+procedure StopRunningIdleCrews();
+var
+  ResultCode: Integer;
+begin
+  // Ask any running IdleCrews instance (ports 47821-47829) to shut down cleanly and release orphaned edge_profile Edge procs
+  Exec(
+    'powershell.exe',
+    '-NoProfile -WindowStyle Hidden -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect(''127.0.0.1'', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri (''http://127.0.0.1:'' + $p + ''/api/overlay/shutdown'') -Method Post -Body ''{}'' -ContentType ''application/json'' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1500 }; Get-CimInstance Win32_Process -Filter \"Name=''msedge.exe'' OR Name=''chrome.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -match ''IdleCrews[\\/]+edge_profile'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningIdleCrews();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopRunningIdleCrews();
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    DataDir := ExpandConstant('{localappdata}\IdleCrews');
+    if DirExists(DataDir) then
+    begin
+      if (not UninstallSilent) and (MsgBox('Also delete cached IdleCrews settings, logs, and isolated browser profile in:' + #13#10 + DataDir + '?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+      begin
+        DelTree(DataDir, True, True, True);
+      end;
+    end;
+  end;
+end;

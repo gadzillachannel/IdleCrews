@@ -55,10 +55,13 @@ class BlankFinderMathTests(unittest.TestCase):
             self.assertIn(title, DEFAULT_HOST_TITLES)
 
     def test_sample_perimeter_luma_never_raises_name_error(self) -> None:
-        from idlecrews.blank_finder import sample_perimeter_luma
+        from unittest import mock
+        from idlecrews import blank_finder as bf_mod
 
-        # Must return float or None cleanly — NEVER raise NameError on win32api/win32con!
-        res = sample_perimeter_luma((100, 100, 300, 300))
+        fake_grab = Image.new("RGB", (260, 260), color=(40, 40, 40))
+        # Mock ImageGrab so unit tests NEVER depend on or capture the host desktop!
+        with mock.patch.object(bf_mod.ImageGrab, "grab", return_value=fake_grab):
+            res = bf_mod.sample_perimeter_luma((100, 100, 300, 300))
         self.assertTrue(res is None or (isinstance(res, float) and 0.0 <= res <= 255.0))
 
 

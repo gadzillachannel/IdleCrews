@@ -58,17 +58,28 @@ def _default_codex_sessions_dir() -> Path:
     return Path.home() / ".codex" / "sessions"
 
 
+def _safe_nonneg_int(val: object, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        import math
+        f = float(val)  # type: ignore[arg-type]
+        return max(0, int(f)) if math.isfinite(f) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _map_codex_tool(name: str) -> CrewActivity:
     low = name.strip().lower()
+    if any(k in low for k in ("write_stdin", "shell", "exec", "command", "bash", "terminal")):
+        return "terminal"
     if any(k in low for k in ("patch", "write", "edit", "create_file")):
         return "coding"
-    if any(k in low for k in ("shell", "exec", "command", "bash", "terminal")):
-        return "terminal"
-    if any(k in low for k in ("web", "search", "fetch", "browser")):
+    if any(k in low for k in ("web_search", "web", "fetch", "browser")):
         return "web"
     if any(k in low for k in ("plan", "todo")):
         return "planning"
-    if any(k in low for k in ("read", "view", "list", "find", "grep")):
+    if any(k in low for k in ("read", "view", "list", "find", "grep", "search")):
         return "reading"
     return "thinking"
 
@@ -222,18 +233,18 @@ class CodexCliAdapter(AgentAdapter):
                     tot_u = info.get("total_token_usage")
                     # OpenAI input_tokens ALREADY includes cached_input_tokens -> never double-add!
                     if isinstance(last_u, dict):
-                        linp = int(last_u.get("input_tokens") or 0)
+                        linp = _safe_nonneg_int(last_u.get("input_tokens"))
                         if linp > 0:
                             track.context_tokens = linp
                     elif isinstance(tot_u, dict) and track.context_tokens == 0:
-                        tinp = int(tot_u.get("input_tokens") or 0)
+                        tinp = _safe_nonneg_int(tot_u.get("input_tokens"))
                         if tinp > 0:
                             track.context_tokens = tinp
                     cum = tot_u if isinstance(tot_u, dict) else (last_u if isinstance(last_u, dict) else None)
                     if isinstance(cum, dict):
-                        inp = int(cum.get("input_tokens") or 0)
-                        out = int(cum.get("output_tokens") or 0)
-                        cached = int(cum.get("cached_input_tokens") or 0)
+                        inp = _safe_nonneg_int(cum.get("input_tokens"))
+                        out = _safe_nonneg_int(cum.get("output_tokens"))
+                        cached = _safe_nonneg_int(cum.get("cached_input_tokens"))
                         if inp > 0:
                             track.total_input_tokens = max(track.total_input_tokens, inp)
                         if out > 0:
@@ -287,11 +298,17 @@ class CodexCliAdapter(AgentAdapter):
         track.last_mtime = mtime
         track.last_size = size
         valid = b""
+        head_meta = b""
         try:
             with track.path.open("rb") as fh:
                 if track.offset == 0 and size > 262_144:
+                    hb = fh.read(16384)
+                    hnl = hb.rfind(b"\n")
+                    if hnl != -1:
+                        head_meta = hb[: hnl + 1]
                     fh.seek(size - 262_144)
                     fh.readline()
+                    track.offset = fh.tell()
                 else:
                     fh.seek(track.offset)
                 for _ in range(4):
@@ -325,14 +342,25 @@ class CodexCliAdapter(AgentAdapter):
                     fh.seek(next_off)
         except OSError:
             return
+        if head_meta:
+            for hline in head_meta.decode("utf-8", errors="replace").split("\n"):
+                hline = hline.strip()
+                if not hline:
+                    continue
+                try:
+                    hev = json.loads(hline)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(hev, dict) and str(hev.get("type") or "").lower() in ("session_meta", "turn_context"):
+                    self._consume_line(track, hline, now)
         if not valid:
             return
-        for raw_line in valid.decode("utf-8", errors="replace").splitlines():
+        for raw_line in valid.decode("utf-8", errors="replace").split("\n"):
             self._consume_line(track, raw_line, now)
 
     def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
         now = now if now is not None else time.time()
-        discover_gap = 2.0 if (self._last_discover_empty and not self._tracks) else 0.9
+        discover_gap = 4.5 if self._tracks else 2.0
         if (now - self._last_discover) >= discover_gap or (now - self._last_discover) < -5.0:
             self._last_discover = now
             files = self._discover_files(now)
@@ -353,13 +381,15 @@ class CodexCliAdapter(AgentAdapter):
                     self._tracks[cid] = tr
                 self._read_incremental(tr, size, mtime, now)
             for cid in list(self._tracks.keys()):
-                if cid not in seen_ids and (now - self._tracks[cid].updated_at) > self.lookback_seconds:
+                tr_c = self._tracks[cid]
+                if not tr_c.path.exists() or (cid not in seen_ids and (now - tr_c.updated_at) > self.lookback_seconds):
                     del self._tracks[cid]
         else:
-            for tr in list(self._tracks.values()):
+            for cid, tr in list(self._tracks.items()):
                 try:
                     st = tr.path.stat()
                 except OSError:
+                    del self._tracks[cid]
                     continue
                 mt = min(st.st_mtime, now)
                 if st.st_size != tr.last_size or mt > tr.last_mtime:
@@ -373,12 +403,14 @@ class CodexCliAdapter(AgentAdapter):
             raw_detail = tr.raw_detail
             if zone == "briefing" and (now - tr.last_user_input_at) >= 2.2:
                 zone = "working"
+                tr.zone = "working"
             if zone == "working" and age > self.idle_decay_seconds:
                 zone = "ready"
                 activity = "idle"
                 raw_detail = "Finished & ready at hub"
                 tr.zone = "ready"
                 tr.activity = "idle"
+                tr.raw_detail = raw_detail
 
             raw_name = tr.title or f"Codex · {tr.project}"
             safe_proj = self.privacy.sanitize_project(tr.project)

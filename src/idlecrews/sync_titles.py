@@ -24,6 +24,46 @@ _REPO_ROOT = (
 )
 
 
+def _resolve_hook_script_path() -> str:
+    """Return on-disk path to sync_titles.py (supports frozen PyInstaller _MEIPASS/hooks/sync_titles.py)."""
+    if not getattr(sys, "frozen", False):
+        return _SCRIPT_PATH
+    cands = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(meipass, "hooks", "sync_titles.py"))
+        cands.append(os.path.join(meipass, "sync_titles.py"))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    cands.append(os.path.join(exe_dir, "_internal", "hooks", "sync_titles.py"))
+    cands.append(os.path.join(exe_dir, "hooks", "sync_titles.py"))
+    for p in cands:
+        if os.path.isfile(p):
+            return os.path.abspath(p)
+    return _SCRIPT_PATH
+
+
+def _dir_is_writable_fast(path: str) -> bool:
+    """Real write-probe check (Windows os.access(W_OK) ignores NTFS ACLs on Program Files!)."""
+    probe = None
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, f".ic_probe_{os.getpid()}_{int(time.time() * 1000) % 100000}")
+        with open(probe, "wb") as fh:
+            fh.write(b"1")
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        if probe:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+        return False
+
+
 def _resolve_data_root() -> str:
     """Resolve IdleCrews writable data root using pure `os` (works under `python -S`!)."""
     override = (os.environ.get("IDLECREWS_DATA_DIR") or "").strip()
@@ -33,7 +73,7 @@ def _resolve_data_root() -> str:
     if os.path.isdir(legacy_cfg):
         for fname in ("overlay.json", "privacy.json", "style.json", "session_titles_cache.json"):
             if os.path.exists(os.path.join(legacy_cfg, fname)):
-                if os.access(legacy_cfg, os.W_OK):
+                if _dir_is_writable_fast(legacy_cfg):
                     return _REPO_ROOT
                 break
     if sys.platform == "win32":
@@ -223,10 +263,22 @@ def _spawn_idlecrews_overlay() -> bool:
         "close_fds": True,
     }
     if sys.platform == "win32":
-        py_dir = os.path.dirname(sys.executable)
-        pyw = os.path.join(py_dir, "pythonw.exe")
-        exe = pyw if os.path.exists(pyw) else sys.executable
-        cmd = [exe, "-m", "idlecrews", "--overlay", "--mode", "live"]
+        # Support standalone frozen IdleCrews.exe when sync_titles.py is bundled inside _internal/hooks/!
+        script_dir = os.path.dirname(_SCRIPT_PATH)
+        exe_candidates = [
+            os.path.join(_REPO_ROOT, "IdleCrews.exe"),
+            os.path.join(os.path.dirname(script_dir), "IdleCrews.exe"),
+            os.path.join(os.path.dirname(os.path.dirname(script_dir)), "IdleCrews.exe"),
+        ]
+        frozen_exe = next((p for p in exe_candidates if os.path.isfile(p)), "")
+        if frozen_exe:
+            cmd = [frozen_exe, "--overlay", "--mode", "live"]
+            kwargs["cwd"] = os.path.dirname(frozen_exe)
+        else:
+            py_dir = os.path.dirname(sys.executable)
+            pyw = os.path.join(py_dir, "pythonw.exe")
+            exe = pyw if os.path.exists(pyw) else sys.executable
+            cmd = [exe, "-m", "idlecrews", "--overlay", "--mode", "live"]
         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
         # Breakaway ensures IdleCrews survives if Antigravity's hook runner closes a per-hook Win32 Job Object!
         base_flags = 0x00000008 | 0x00000200 | 0x08000000
@@ -256,9 +308,9 @@ def _get_hook_host_instance_id() -> str:
     """Return a stable unique ID for the current running Antigravity instance (< 1ms, works under `python -S`!).
 
     Priority:
-    1. `ANTIGRAVITY_LS_ADDRESS` env var (if present in the caller environment)
-    2. Ancestor Antigravity / language_server process `(pid, create_time)` via Win32 Toolhelp32 / POSIX ppid
-       (changes ONLY when Antigravity itself is closed and reopened!).
+    1. Explicit `ANTIGRAVITY_LS_ADDRESS` env var when set (fast 0.05ms path + unique per LS instance).
+    2. Ancestor Antigravity / language_server process `(pid, create_time)` via Win32 Toolhelp32 / POSIX
+       (the real production path on Antigravity 2.0 where LS env vars are not exported to hooks).
     """
     ls_addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
     if ls_addr:
@@ -399,38 +451,43 @@ def _get_hook_host_instance_id() -> str:
                     return f"linux:{chosen_name}:{chosen_pid}:{chosen_start}"
             except Exception:
                 pass
-        # macOS / BSD fallback: walk parent PIDs via `ps` with lstart so PID reuse never collides!
+        # macOS / BSD fallback: single `ps -Ao` snapshot instead of up to 10 sequential forks!
         try:
             import subprocess
 
+            c_env = dict(os.environ)
+            c_env["LC_ALL"] = "C"
+            out = subprocess.check_output(
+                ["ps", "-Ao", "pid=,ppid=,lstart=,comm="],
+                text=True,
+                env=c_env,
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            )
+            ptab = {}
+            for ln in out.splitlines():
+                parts = ln.strip().split(None, 7)
+                if len(parts) < 8:
+                    continue
+                try:
+                    pid_i = int(parts[0])
+                    ppid_i = int(parts[1])
+                except ValueError:
+                    continue
+                lstart_s = "_".join(parts[2:7])
+                comm_s = os.path.basename(parts[7].strip()).lower()
+                ptab[pid_i] = (ppid_i, lstart_s, comm_s)
             cur = os.getppid()
             chosen_pid = 0
             chosen_name = ""
             chosen_start = ""
             shells = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
             seen = set()
-            for _ in range(10):
-                if cur <= 1 or cur in seen:
+            for _ in range(12):
+                if cur <= 1 or cur in seen or cur not in ptab:
                     break
                 seen.add(cur)
-                c_env = dict(os.environ)
-                c_env["LC_ALL"] = "C"
-                out = subprocess.check_output(
-                    ["ps", "-o", "ppid=,lstart=,comm=", "-p", str(cur)],
-                    text=True,
-                    env=c_env,
-                    stderr=subprocess.DEVNULL,
-                    timeout=0.5,
-                ).strip()
-                if not out:
-                    break
-                # Format: "<ppid> <Dow> <Mon> <DD> <HH:MM:SS> <YYYY> <comm...>"
-                parts = out.split(None, 6)
-                if len(parts) < 7:
-                    break
-                ppid = int(parts[0])
-                lstart = "_".join(parts[1:6])
-                comm = os.path.basename(parts[6].strip()).lower()
+                ppid, lstart, comm = ptab[cur]
                 if "antigravity" in comm or "language_server" in comm or "agy" in comm or "electron" in comm:
                     chosen_pid = cur
                     chosen_name = comm
@@ -514,8 +571,13 @@ def _maybe_autolaunch_idlecrews(now: float, stamp_path: str = _AUTOLAUNCH_STAMP,
                 return False
 
         seen_ids = [ln.strip() for ln in _read_text_quiet(stamp_path).splitlines() if ln.strip()]
-        if instance_id in seen_ids and not is_recovery_retry:
-            return False
+        if instance_id in seen_ids:
+            if not is_recovery_retry:
+                return False
+            # Re-verify pending recovery state under lock so parallel hooks never double-retry!
+            raw_p2 = _read_text_quiet(pending_path).strip().split("|")
+            if len(raw_p2) != 3 or raw_p2[0] != instance_id or int(raw_p2[2] or "1") >= 1:
+                return False
 
         def _write_stamp() -> None:
             merged = [x for x in seen_ids if x != instance_id]
@@ -641,15 +703,18 @@ def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout
     connect_hosts = ["127.0.0.1", "::1"] if (host_low == "localhost" and sys.platform != "win32") else (["127.0.0.1"] if host_low == "localhost" else [host_low])
     host_hdr = f"[{host_low}]:{port}" if ":" in host_low else f"{host_low}:{port}"
 
-    req = (
-        f"POST {path} HTTP/1.1\r\n"
-        f"Host: {host_hdr}\r\n"
-        f"Content-Type: application/json\r\n"
-        f"Connect-Protocol-Version: 1\r\n"
-        f"x-antigravity-csrf-token: {token}\r\n"
-        f"Content-Length: {len(body_bytes)}\r\n"
-        f"Connection: close\r\n\r\n"
-    ).encode("ascii") + body_bytes
+    try:
+        req = (
+            f"POST {path} HTTP/1.1\r\n"
+            f"Host: {host_hdr}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Connect-Protocol-Version: 1\r\n"
+            f"x-antigravity-csrf-token: {token}\r\n"
+            f"Content-Length: {len(body_bytes)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii") + body_bytes
+    except UnicodeEncodeError:
+        return b""
 
     chunks = []
     max_resp = 2 * 1024 * 1024
@@ -702,6 +767,10 @@ def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout
     if sep < 0:
         return b""
     head = raw[:sep].decode("latin-1", errors="ignore").lower()
+    first_line = head.split("\r\n", 1)[0]
+    status_parts = first_line.split()
+    if len(status_parts) < 2 or not status_parts[1].startswith("2"):
+        return b""
     body = raw[sep + 4 :]
     if "transfer-encoding: chunked" in head:
         out = bytearray()
@@ -715,7 +784,7 @@ def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout
                 sz = int(body[i:eol].split(b";", 1)[0].strip(), 16)
             except ValueError:
                 break
-            if sz == 0:
+            if sz <= 0:
                 break
             i = eol + 2
             out.extend(body[i : i + sz])
@@ -914,43 +983,47 @@ def set_antigravity_hook(install: bool, hooks_path: str = "", python_exe: str = 
             return True
         data.pop(key, None)
     else:
-        if getattr(sys, "frozen", False) and not os.path.isfile(_SCRIPT_PATH):
+        hook_script = _resolve_hook_script_path()
+        if not os.path.isfile(hook_script):
             return False
         py_bin = _resolve_console_python(python_exe)
         if not py_bin:
             return False
-        if sys.platform == "win32":
-            if os.sep in py_bin or "/" in py_bin or " " in py_bin:
-                # On Windows, cmd /c strips leading/trailing quotes when >1 quoted arg exists; `call "..."` prevents this 100%!
-                py_cmd = f'call "{py_bin}"'
-            else:
-                py_cmd = py_bin
-            script_quoted = f'"{_SCRIPT_PATH}"'
-        else:
+
+        def _wrap_failopen(ev_name: str, fallback_json: str) -> str:
+            if sys.platform == "win32":
+                if os.sep in py_bin or "/" in py_bin or " " in py_bin:
+                    py_cmd = f'call "{py_bin}"'
+                else:
+                    py_cmd = py_bin
+                # Fail-open wrapper: if IdleCrews OR Python is moved/deleted without uninstalling the hook, emit valid allow JSON & exit 0!
+                return f'if exist "{hook_script}" ({py_cmd} -S "{hook_script}" --hook {ev_name} || echo {fallback_json}) else (echo {fallback_json})'
             import shlex
 
             py_cmd = shlex.quote(py_bin)
-            script_quoted = shlex.quote(_SCRIPT_PATH)
+            sc_q = shlex.quote(hook_script)
+            return f"[ -f {sc_q} ] && {py_cmd} -S {sc_q} --hook {ev_name} || printf '%s\\n' '{fallback_json}'"
+
         data[key] = {
             "enabled": True,
             "SessionStart": [
                 {
                     "type": "command",
-                    "command": f"{py_cmd} -S {script_quoted} --hook session_start",
+                    "command": _wrap_failopen("session_start", "{}"),
                     "timeout": 3,
                 }
             ],
             "PreInvocation": [
                 {
                     "type": "command",
-                    "command": f"{py_cmd} -S {script_quoted} --hook pre_invocation",
+                    "command": _wrap_failopen("pre_invocation", "{}"),
                     "timeout": 3,
                 }
             ],
             "Stop": [
                 {
                     "type": "command",
-                    "command": f"{py_cmd} -S {script_quoted} --hook stop",
+                    "command": _wrap_failopen("stop", '{"decision":"allow"}'),
                     "timeout": 3,
                 }
             ],
@@ -1012,15 +1085,15 @@ def main() -> int:
                     if (os.environ.get("IDLECREWS_DEBUG") or "").strip().lower() in ("1", "true", "yes", "on"):
                         _trace_hook(event, inst_id=_get_hook_host_instance_id(), launched=True)
 
-            # 2. Title sync only on session_start / stop (skip on hot PreInvocation path!)
+            # 2. Legacy API title sync ONLY when local conversation_summaries.db is absent (adapter reads DB/pbtxt live!)
             if event in ("session_start", "stop"):
-                # Adaptive cooldown: 30s while IdleCrews is running; 300s (5 min) when IdleCrews is closed!
-                eff_throttle = (
-                    throttle
-                    if throttle is not None
-                    else (30.0 if _is_idlecrews_running(now) else 300.0)
-                )
-                if os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+                local_db = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "conversation_summaries.db")
+                if not os.path.isfile(local_db) and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+                    eff_throttle = (
+                        throttle
+                        if throttle is not None
+                        else (30.0 if _is_idlecrews_running(now) else 300.0)
+                    )
                     if not _is_throttled(eff_throttle, _STAMP_PATH, now):
                         _touch_stamp(_STAMP_PATH, now)
                         _spawn_detached_worker()

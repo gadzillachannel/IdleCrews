@@ -29,6 +29,7 @@
       this.ctx = canvas.getContext("2d");
       this.isDark = opts.darkTheme !== false;
       this.transparentBg = Boolean(opts.transparentBg);
+      this.isOverlay = Boolean(opts.isOverlay);
       this.targetFps = clamp(Number(opts.targetFps) || 30, 15, 60);
       this.autoOrbit = opts.autoOrbit !== false;
       this.autoDim = opts.autoDim !== false;
@@ -137,8 +138,8 @@
     _bindPointer() {
       const c = this.canvas;
       c.addEventListener("pointerdown", (e) => {
-        // Left-drag orbits camera; in transparent desktop overlay mode Shift+Left-Drag moves the window directly!
-        if (e.button !== 0 || (this.transparentBg && e.shiftKey)) return;
+        // Left-drag orbits camera; in desktop overlay mode Shift+Left-Drag moves the window directly!
+        if (e.button !== 0 || ((this.isOverlay || this.transparentBg) && e.shiftKey)) return;
         const r = c.getBoundingClientRect();
         const px = e.clientX - r.left, py = e.clientY - r.top;
         this.dragging = true;
@@ -194,7 +195,7 @@
           if (hit && hit.id === this._downHitId) {
             if (!hit.crew.is_subagent) {
               const ackAction = this.acknowledgeCrew(hit.crew.id);
-              this.focusCaptain(hit.crew.id, !ackAction, ackAction);
+              this.focusCaptain(hit.crew.id, !ackAction, ackAction, true);
               const hv = this.visuals.get(hit.crew.id);
               if (hv && hit.crew.zone === "working") hv.hopT = Math.max(hv.hopT || 0, 0.40);
             } else {
@@ -254,7 +255,7 @@
     setAutoOrbit(on) { this.autoOrbit = Boolean(on); }
     setAutoDim(on) { this.autoDim = Boolean(on); }
 
-    focusCaptain(id, hop = false, ackAction = null) {
+    focusCaptain(id, hop = false, ackAction = null, userInitiated = false) {
       this.focusedId = id;
       const cap = this.crews.find((c) => c.id === id && !c.is_subagent);
       const v = this.visuals.get(id);
@@ -269,7 +270,7 @@
         }
       }
       if (v && hop) v.hopT = 0.6;
-      if (this.onFocusChange) this.onFocusChange(id, ackAction);
+      if (userInitiated && this.onFocusChange) this.onFocusChange(id, ackAction);
     }
 
     _pickFreeLoungeSlot(excludeId = null) {
@@ -290,6 +291,7 @@
     _ensureLoungeSlot(c, v = null) {
       const vis = v || (c ? this.visuals.get(c.id) : null);
       if (!c || !vis || c.is_subagent) return 0;
+      const maxSlots = (this.loungeSlots && this.loungeSlots.length) ? this.loungeSlots.length : 9;
       if (typeof vis.loungeSlot === "number" && vis.loungeSlot >= 0) {
         let takenByOther = false;
         for (const oc of this.crews) {
@@ -300,7 +302,8 @@
             break;
           }
         }
-        if (!takenByOther) return vis.loungeSlot;
+        // Re-compact overflow slots back into primary seats if earlier seats freed up!
+        if (!takenByOther && vis.loungeSlot < maxSlots) return vis.loungeSlot;
       }
       vis.loungeSlot = this._pickFreeLoungeSlot(c.id);
       return vis.loungeSlot;
@@ -357,15 +360,15 @@
         const s = slots[idx];
         return { x: s.x, z: s.z, facing: s.facing, yPad: 0, hubA: Math.atan2(s.z, s.x), slot: idx, lounge: true };
       }
-      // Graceful non-overlapping overflow if 10+ captains ever lounge simultaneously (arranged along open outer flanks)
+      // Graceful non-overlapping overflow if 10+ captains ever lounge simultaneously (walks forward along front rim, strictly clear of primary seats & Rim Stations!)
       const extra = idx - slots.length;
       const side = extra % 2 === 0 ? -1 : 1;
       const ring = Math.floor(extra / 2);
-      const ang = side * (0.98 + ring * 0.24);
-      const rad = Math.min(this.floorR - 0.58, Math.max(2.95, this.floorR * 0.80));
+      const ang = side * Math.max(0.26, 0.88 - ring * 0.22);
+      const rad = Math.min(this.floorR - 0.46, Math.max(3.30, this.floorR * (0.82 + Math.min(0.08, ring * 0.06))));
       const x = Math.sin(ang) * rad;
       const z = Math.cos(ang) * rad;
-      const facing = -side * 0.58;
+      const facing = -side * 0.52;
       return { x, z, facing, yPad: 0, hubA: Math.atan2(z, x), slot: idx, lounge: true };
     }
 
@@ -475,17 +478,29 @@
         this.targetDist = tier === 0 ? 10.6 : tier === 1 ? 12.8 : tier === 2 ? 14.0 : 15.4;
       }
 
+      // Group captains by project (preserving first-seen project order) so shared project islands stay contiguous!
+      const projOrder = new Map();
+      for (const cap of caps) {
+        const pk = cap.project || "\uffff";
+        if (!projOrder.has(pk)) projOrder.set(pk, projOrder.size);
+      }
+      const orderedCaps = caps.slice().sort((a, b) => {
+        const oa = projOrder.get(a.project || "\uffff");
+        const ob = projOrder.get(b.project || "\uffff");
+        return oa - ob;
+      });
+
       // Keep ALL Work Islands strictly in the back/upper arc (-0.12*PI..-0.88*PI for n<=5, -0.10*PI..-0.90*PI for n>=6)
       // so Work Zone (back), Rim Stations (flanks), and Communal Lounge Zone (front) stay 100% distinct and collision-free!
-      for (let i = 0; i < caps.length; i++) {
+      for (let i = 0; i < orderedCaps.length; i++) {
         if (n === 1) {
-          caps[i]._angle = -Math.PI * 0.50;
+          orderedCaps[i]._angle = -Math.PI * 0.50;
         } else if (n === 2) {
-          caps[i]._angle = i === 0 ? -Math.PI * 0.34 : -Math.PI * 0.66;
+          orderedCaps[i]._angle = i === 0 ? -Math.PI * 0.34 : -Math.PI * 0.66;
         } else if (n <= 5) {
-          caps[i]._angle = lerp(-Math.PI * 0.12, -Math.PI * 0.88, i / Math.max(1, n - 1));
+          orderedCaps[i]._angle = lerp(-Math.PI * 0.12, -Math.PI * 0.88, i / Math.max(1, n - 1));
         } else {
-          caps[i]._angle = lerp(-Math.PI * 0.10, -Math.PI * 0.90, i / Math.max(1, n - 1));
+          orderedCaps[i]._angle = lerp(-Math.PI * 0.10, -Math.PI * 0.90, i / Math.max(1, n - 1));
         }
       }
     }
@@ -554,7 +569,7 @@
     _getHuddleState(c) {
       if (!c || c.is_subagent) return null;
       let asker = null, answerer = null;
-      if (c.consulting_peer_id) {
+      if (c.consulting_peer_id && c.consulting_peer_id !== c.id) {
         const other = this.crews.find((x) => x.id === c.consulting_peer_id && !x.is_subagent);
         if (!other) return null;
         // If teammate is currently BUSY on another task (not answering us and not free at HUB),
@@ -564,7 +579,7 @@
         }
         asker = c;
         answerer = other;
-      } else if (c.answering_peer_id) {
+      } else if (c.answering_peer_id && c.answering_peer_id !== c.id) {
         const other = this.crews.find((x) => x.id === c.answering_peer_id && !x.is_subagent);
         if (!other || other.consulting_peer_id !== c.id) return null;
         asker = other;
@@ -833,6 +848,8 @@
         copy.name = (c.name !== null && c.name !== undefined && String(c.name).trim() !== "") ? String(c.name) : "Crew";
         copy.project = (c.project !== null && c.project !== undefined) ? String(c.project) : "";
         copy.color_index = safeModIdx(c.color_index, PALETTES.length);
+        const rawUpd = Number(c.updated_at);
+        copy.updated_at = Number.isFinite(rawUpd) ? rawUpd : 0;
         if (c.progress_pct !== null && c.progress_pct !== undefined) {
           const pp = Number(c.progress_pct);
           copy.progress_pct = Number.isFinite(pp) ? clamp(pp, 0, 1) : null;
@@ -1033,7 +1050,7 @@
                   v.inLounge = true;
                   v.readySince = this.simTime - Math.min(doneAgeNow, 60);
                   const lhSpot = this._getLoungeSpot(c, lSlot);
-                  v.waypoints = [{ x: lhSpot.x, z: lhSpot.z }];
+                  v.waypoints = this._buildLoungeApproachWaypoints(v, lhSpot);
                   v.carrying = null;
                   v.onArrive = () => {
                     v.targetFacing = lhSpot.facing;
@@ -1245,7 +1262,7 @@
             const fresh = this.crews.find((x) => x.id === fromId);
             if (!fresh) return;
             const home = this._getHome(fresh);
-            v.waypoints = [{ x: home.x, z: home.z }];
+            v.waypoints = home.lounge ? this._buildLoungeApproachWaypoints(v, home) : [{ x: home.x, z: home.z }];
             v.onArrive = () => { v.targetFacing = home.facing; };
           };
         };
@@ -2061,11 +2078,13 @@
             draw: () => {
               const rr = 0.72 * pf.scale;
               ctx.save();
-              const g = ctx.createRadialGradient(pf.sx, pf.sy, rr * 0.1, pf.sx, pf.sy, rr);
-              g.addColorStop(0, "rgba(56,189,248,0.22)");
-              g.addColorStop(1, "rgba(56,189,248,0)");
-              ctx.fillStyle = g;
-              ctx.beginPath(); ctx.ellipse(pf.sx, pf.sy, rr, rr * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+              if (!this.transparentBg) {
+                const g = ctx.createRadialGradient(pf.sx, pf.sy, rr * 0.1, pf.sx, pf.sy, rr);
+                g.addColorStop(0, "rgba(56,189,248,0.22)");
+                g.addColorStop(1, "rgba(56,189,248,0)");
+                ctx.fillStyle = g;
+                ctx.beginPath(); ctx.ellipse(pf.sx, pf.sy, rr, rr * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+              }
               ctx.strokeStyle = "rgba(56,189,248,0.45)"; ctx.lineWidth = 1.1; ctx.setLineDash([4, 4]);
               ctx.beginPath(); ctx.ellipse(pf.sx, pf.sy, rr * 0.88, rr * 0.88 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.stroke();
               ctx.setLineDash([]);

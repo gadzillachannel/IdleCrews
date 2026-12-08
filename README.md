@@ -60,7 +60,7 @@ IdleCrews detects most coding agents and local GPU runtimes **automatically with
 
 | Tool / Runtime | Connection Method | Setup Needed |
 | --- | --- | --- |
-| **Antigravity IDE** | Read-only incremental tail of `~/.gemini/antigravity/brain/*/transcript.jsonl` | **Automatic (0 setup)** |
+| **Antigravity IDE** | Read-only incremental tail of `~/.gemini/antigravity/brain/*/transcript.jsonl` + local live metadata (`annotations/*.pbtxt`, `conversation_summaries.db`, `~/.gemini/config/projects/*.json`) | **Automatic (0 setup)** |
 | **Claude Code** | Native read-only tail of `~/.claude/projects/*/*.jsonl` & `*/subagents/*.jsonl` | **Automatic (0 setup)** — optional instant hook: `python examples/claude_code_hook.py --install` *(use `python3` on macOS/Linux)* |
 | **OpenAI Codex CLI** | Native read-only tail of `~/.codex/sessions/**/*.jsonl` | **Automatic (0 setup)** |
 | **ComfyUI** (Portable `:8188` / Desktop `:8000`) | Read-only `/queue` probe (up to 4 MB workflows, model hints, queue count, standby crew) | **Automatic (0 setup)** (`IDLECREWS_COMFYUI_PORT` supported) |
@@ -71,7 +71,7 @@ IdleCrews detects most coding agents and local GPU runtimes **automatically with
 | **Cursor IDE** | Fail-open hook script [`examples/cursor_hook.py`](examples/cursor_hook.py) | **1 command:** `python examples/cursor_hook.py --install` *(use `python3` on macOS/Linux)* |
 | **Aider / Custom Pipelines** | Local Webhook `POST http://127.0.0.1:47821/api/event` | See [`examples/webhook_examples.ps1`](examples/webhook_examples.ps1) & [`examples/webhook_examples.sh`](examples/webhook_examples.sh) |
 
-> **Fail-Open Hook Guarantee:** Both `examples/claude_code_hook.py --install` and `examples/cursor_hook.py --install` (also available via `idlecrews --install-claude-hook` / `--install-cursor-hook` when pip-installed) wrap the hook in a fail-open command (`python -S -c ...`) so even if you move or delete the IdleCrews folder later, Claude Code and Cursor ALWAYS receive exit code `0` (and Cursor `before*` hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime with `--uninstall` or `Uninstall_Cleanup.bat`.
+> **Fail-Open Hook Guarantee:** Both `examples/claude_code_hook.py --install` and `examples/cursor_hook.py --install` (also available via `idlecrews --install-claude-hook` / `--install-cursor-hook` when pip-installed, or `IdleCrews.exe --install-cursor-hook` if Python 3.8+ is on PATH — note that optional external IDE hooks execute via system Python while IdleCrews itself needs zero Python in Windows `.exe` builds) wrap the hook in a fail-open command (`python -S -c ...`) so even if you move or delete the IdleCrews folder later, Claude Code and Cursor ALWAYS receive exit code `0` (and Cursor `before*` hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime with `--uninstall` or `Uninstall_Cleanup.bat`.
 
 ### Webhook Payload Example (`POST /api/event`)
 ```bash
@@ -80,7 +80,7 @@ curl -X POST http://127.0.0.1:47821/api/event \
   -d '{"id":"my-agent-1","name":"Backend Agent","project":"API","activity":"coding","zone":"working","detail":"Refactoring auth","progress_pct":0.5}'
 ```
 Supported `activity` values: `coding`, `terminal`, `reading`, `web`, `local_ai`, `generating`, `visual_qa`, `planning`, `thinking`, `commanding`, `communicating`, `waiting`, `idle`.
-Supported `zone` values: `working`, `ready`. Optional fields: `parent_id` (spawns as a subagent behind its captain), `peer_to` & `peer_label` (triggers an animated peer message pulse). Sending a real event while in Demo Mode automatically wakes Live Mode (`"switched_to_live": true`).
+Supported `zone` values: `working`, `ready`, `briefing`. Optional fields: `parent_id` (spawns as a subagent behind its captain), `peer_to` & `peer_label` (triggers an animated peer message pulse). Sending a real event while in Demo Mode automatically wakes Live Mode (`"switched_to_live": true`).
 
 ---
 
@@ -138,8 +138,15 @@ See **[SECURITY.md](SECURITY.md)** and **[docs/ARCHITECTURE.md](docs/ARCHITECTUR
 
 Run the zero-dependency unit test suite locally:
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -v
+# macOS / Linux
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+```powershell
+# Windows PowerShell
+$env:PYTHONPATH = "src"; python -m unittest discover -s tests -v
+```
+Common CLI flags (`python -m idlecrews --help`): `--mode live|demo`, `--overlay`, `--preview`, `--no-browser`, `--port 47821`, `--host 127.0.0.1`, `--allow-lan`, `--debug`, `--install-claude-hook`, `--install-cursor-hook`, `--uninstall-cleanup`.
+
 Architecture overview: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · Release history: **[CHANGELOG.md](CHANGELOG.md)**
 
 ---

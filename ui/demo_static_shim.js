@@ -31,6 +31,9 @@
     extraSubs: [],
     boosts: {},
     subRoleIdx: 0,
+    frontDoneAt: 0,
+    docsDoneAt: bootEpoch - 75,
+    wasDocsWorking: false,
   };
 
   function nowSec() { return Date.now() / 1000; }
@@ -74,11 +77,18 @@
     const isArchive = (elapsed >= 22 && elapsed < 30) || (state.boosts.ask_archive && state.boosts.ask_archive > t);
     const frontDone = Boolean(state.boosts.done && state.boosts.done > t);
     const docsWorking = elapsed >= 28 && elapsed < 34;
+    if (docsWorking) {
+      state.wasDocsWorking = true;
+    } else if (state.wasDocsWorking) {
+      state.wasDocsWorking = false;
+      state.docsDoneAt = t;
+    }
 
     const rawCrews = [
       {
         id: "demo-frontend",
         name: "Frontend UI",
+        full_name: "Frontend UI",
         project: "WebApp",
         tool: "antigravity",
         source: "demo",
@@ -89,12 +99,16 @@
         color_index: 0,
         progress_pct: frontDone ? 1.0 : (0.45 + 0.4 * Math.abs(Math.sin(elapsed * 0.12))),
         turn_steps: 4,
+        turn_started_at: bootEpoch,
+        context_tokens: 48200,
+        total_output_tokens: 6400,
         tasks_done: frontDone ? 4 : 3,
-        updated_at: t,
+        updated_at: frontDone ? (state.frontDoneAt || t) : t,
       },
       {
         id: "demo-research",
         name: "Research & QA",
+        full_name: "Research & QA",
         project: "Research",
         tool: "claude_code",
         source: "demo",
@@ -107,12 +121,16 @@
         color_index: 1,
         progress_pct: 0.62,
         turn_steps: 5,
+        turn_started_at: bootEpoch - 12,
+        context_tokens: 61500,
+        total_output_tokens: 8200,
         tasks_done: 2,
         updated_at: t,
       },
       {
         id: "demo-analytics",
         name: "Web Analytics",
+        full_name: "Web Analytics",
         project: "MLStudio",
         tool: "cursor",
         source: "demo",
@@ -125,12 +143,16 @@
         color_index: 2,
         progress_pct: 0.54,
         turn_steps: 3,
+        turn_started_at: bootEpoch - 8,
+        context_tokens: 34800,
+        total_output_tokens: 4100,
         tasks_done: 4,
         updated_at: t,
       },
       {
         id: "demo-ml",
         name: "ML Pipeline",
+        full_name: "ML Pipeline",
         project: "MLStudio",
         tool: "local_ai",
         source: "demo",
@@ -141,12 +163,16 @@
         color_index: 3,
         progress_pct: isGpu ? (0.35 + 0.55 * ((elapsed % 12) / 12)) : 0.80,
         turn_steps: 7,
+        turn_started_at: bootEpoch - 24,
+        context_tokens: 72400,
+        total_output_tokens: 9600,
         tasks_done: 5,
         updated_at: t,
       },
       {
         id: "demo-docs",
         name: "Docs & Notes",
+        full_name: "Docs & Notes",
         project: "Docs",
         tool: "codex_cli",
         source: "demo",
@@ -156,8 +182,11 @@
         role: "captain",
         color_index: 5,
         turn_steps: 2,
+        turn_started_at: bootEpoch - 18,
+        context_tokens: 21500,
+        total_output_tokens: 3300,
         tasks_done: 6,
-        updated_at: docsWorking ? t : (t - 75),
+        updated_at: docsWorking ? t : state.docsDoneAt,
       },
       {
         id: "demo-sub-browser",
@@ -204,7 +233,12 @@
 
     const activeCrews = state.mode === "live" ? state.customCrews.map((c, idx) => Object.assign({}, c, {
       name: state.renames[c.id] || applyPrivacyName(c.name, idx),
+      project: applyPrivacyProject(c.project, idx),
+      detail: state.privacy_mode === "minimal" ? "" : c.detail,
     })) : crews;
+
+    const activeCtxTok = activeCrews.reduce((s, c) => s + (Number(c.context_tokens) || 0), 0);
+    const cumOutTok = activeCrews.reduce((s, c) => s + (Number(c.total_output_tokens) || 0), 0);
 
     return {
       ts: t,
@@ -225,8 +259,15 @@
         ready_crews: activeCrews.filter((c) => c.zone === "ready").length,
       },
       telemetry: {
-        rss_mb: 0.0,
-        tokens_used: 0,
+        idlecrews_app: {
+          backend_ram_mb: 0.0,
+          backend_cpu_pct: 0.0,
+          adapter_poll_ms: 0.0,
+        },
+        observed_agents: {
+          active_context_tokens: activeCtxTok,
+          cum_output_tokens: cumOutTok,
+        },
         log_file: "static-web-demo (browser only)",
       },
     };
@@ -239,15 +280,12 @@
       state.extraSubs = [];
       state.pulses = [];
       state.boosts = {};
+      state.frontDoneAt = 0;
+      state.docsDoneAt = t - 75;
+      state.wasDocsWorking = false;
     } else if (action === "huddle" || action === "peer_chat") {
       state.boosts.huddle = t + 10;
       addPulse("demo-research", "demo-analytics", "ping", "Can we sync?", 3.2);
-      setTimeout(() => {
-        if (state.boosts.huddle && state.boosts.huddle > nowSec()) {
-          addPulse("demo-analytics", "demo-research", "reply_live", "On my way!", 3.2);
-          broadcastSnapshot();
-        }
-      }, 650);
     } else if (action === "local_ai") {
       state.boosts.local_ai = t + 12;
       addPulse("demo-ml", "LOCAL_AI", "ping", "Running ComfyUI GPU", 4.0);
@@ -255,6 +293,7 @@
       state.boosts.web = t + 10;
       addPulse("demo-frontend", "WEB", "ping", "Searching web", 4.0);
     } else if (action === "ask_archive" || action === "archive") {
+      state.boosts.huddle = 0;
       state.boosts.ask_archive = t + 10;
       addPulse("demo-analytics", "ARCHIVE", "ask_archive", "Checking past log", 4.2);
     } else if (action === "sub_report" || action === "subagent_done") {
@@ -285,9 +324,10 @@
         color_index: pick.col,
         expires_at: t + 14,
       });
-      addPulse(pick.parent, newId, "report", `+${pick.name}`, 3.5);
+      addPulse(pick.parent, newId, "spawn", `+${pick.name}`, 3.5);
     } else if (action === "done" || action === "complete") {
       state.boosts.done = t + 8;
+      state.frontDoneAt = t;
       addPulse("demo-frontend", "HUB", "complete", "Task done!", 4.0);
     }
     broadcastSnapshot();
@@ -485,6 +525,8 @@
 
   // Inject sleek non-intrusive Download CTA pill tucked below topbar/telemetryPill (never overlaps!)
   function mountDownloadBanner() {
+    const q = new URLSearchParams(location.search);
+    if (q.get("obs") === "1" || q.get("clean") === "1") return;
     if (document.getElementById("icStaticDemoCta")) return;
     const wrap = document.createElement("div");
     wrap.id = "icStaticDemoCta";
@@ -492,7 +534,7 @@
       "position:fixed",
       "left:14px",
       "top:54px",
-      "z-index:80",
+      "z-index:13",
       "display:flex",
       "align-items:center",
       "flex-wrap:wrap",

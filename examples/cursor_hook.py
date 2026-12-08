@@ -55,7 +55,6 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
     try:
         iphlpapi = ctypes.windll.iphlpapi
         found: Set[int] = set()
-        # Query IPv4 listeners (AF_INET=2, TCP_TABLE_BASIC_LISTENER=0, 20-byte rows)
         size = ctypes.c_ulong(0)
         iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 0, 0)
         if size.value > 4:
@@ -76,11 +75,12 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                     off = 4 + i * 20
                     if off + 20 > len(raw):
                         break
-                    _, _, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                    _, laddr, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                    if laddr not in (0, 0x0100007F):
+                        continue
                     p = socket.ntohs(lport & 0xFFFF)
                     if p in candidates:
                         found.add(p)
-        # Also query IPv6 listeners (AF_INET6=23, TCP_TABLE_OWNER_PID_LISTENER=3, 56-byte rows)
         try:
             size6 = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size6), False, 23, 3, 0)
@@ -98,10 +98,13 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                 if buf6 is not None:
                     raw6 = buf6.raw
                     n6 = struct.unpack_from("<I", raw6, 0)[0]
+                    v6_ok = (b"\x00" * 16, b"\x00" * 15 + b"\x01")
                     for i in range(n6):
                         off = 4 + i * 56
                         if off + 56 > len(raw6):
                             break
+                        if raw6[off : off + 16] not in v6_ok:
+                            continue
                         lport = struct.unpack_from("<I", raw6, off + 20)[0]
                         p = socket.ntohs(lport & 0xFFFF)
                         if p in candidates:
@@ -116,9 +119,19 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
 def _read_overlay_pid_port() -> Optional[int]:
     """Read active overlay port from overlay.pid if IdleCrews fell back to 47822..47829."""
     candidates = []
-    local_app = os.environ.get("LOCALAPPDATA")
-    if local_app:
-        candidates.append(Path(local_app) / "IdleCrews" / "logs" / "overlay.pid")
+    data_override = (os.environ.get("IDLECREWS_DATA_DIR") or "").strip()
+    if data_override:
+        candidates.append(Path(data_override).expanduser() / "logs" / "overlay.pid")
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(Path(local_app) / "IdleCrews" / "logs" / "overlay.pid")
+    elif sys.platform == "darwin":
+        candidates.append(Path.home() / "Library" / "Application Support" / "IdleCrews" / "logs" / "overlay.pid")
+    else:
+        xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+        base = Path(xdg).expanduser() if (xdg and Path(xdg).expanduser().is_absolute()) else (Path.home() / ".local" / "share")
+        candidates.append(base / "idlecrews" / "logs" / "overlay.pid")
     candidates.append(Path(__file__).resolve().parent.parent / "logs" / "overlay.pid")
     for p in candidates:
         try:
@@ -163,8 +176,19 @@ def _fast_post_json(host: str, port: int, path: str, body: bytes, timeout: float
         sock.settimeout(timeout)
         sock.connect((host, port))
         sock.sendall(req)
-        sock.recv(128)
-        return True
+        chunks = []
+        total = 0
+        while total < 2048:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if b'"ok"' in chunk:
+                break
+        resp = b"".join(chunks)
+        first = resp.split(b"\r\n", 1)[0]
+        return first.startswith(b"HTTP/1.") and b" 200 " in first and b'"ok"' in resp
     except OSError:
         return False
     finally:
@@ -183,7 +207,7 @@ def _is_real_python_exe(path: str) -> bool:
     if not path or not os.path.isfile(path):
         return False
     low = path.replace("/", "\\").lower()
-    if "\\microsoft\\windowsapps\\" in low:
+    if "\\microsoft\\windowsapps\\" in low or os.path.basename(low) == "pythonw.exe":
         return False
     try:
         return os.path.getsize(path) > 1024
@@ -192,11 +216,16 @@ def _is_real_python_exe(path: str) -> bool:
 
 
 def _resolve_hook_python() -> str:
-    """Return a real Python interpreter for hook commands (never a frozen IdleCrews.exe or WindowsApps stub)."""
+    """Return a real console Python interpreter for hook commands (never pythonw.exe, frozen .exe, or WindowsApps stub)."""
     import shutil
 
-    if not getattr(sys, "frozen", False) and sys.executable and _is_real_python_exe(sys.executable):
-        return sys.executable
+    if not getattr(sys, "frozen", False) and sys.executable:
+        if os.path.basename(sys.executable).lower() == "pythonw.exe":
+            sibling = os.path.join(os.path.dirname(sys.executable), "python.exe")
+            if _is_real_python_exe(sibling):
+                return sibling
+        elif _is_real_python_exe(sys.executable):
+            return sys.executable
     candidates = ("python",) if sys.platform == "win32" else ("python3", "python")
     for name in candidates:
         found = shutil.which(name) or ""
@@ -211,15 +240,15 @@ def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str =
     py_q = py.replace("\\", "/")
     ev_low = event_arg.lower()
     if ev_low in ("beforeshellexecution", "beforemcpexecution"):
-        fallback_stmt = 'print(\'{\\"permission\\": \\"allow\\"}\')'
+        fb_val = '{\\"permission\\": \\"allow\\"}'
     elif ev_low.startswith("before"):
-        fallback_stmt = 'print(\'{\\"continue\\": true}\')'
+        fb_val = '{\\"continue\\": true}'
     else:
-        fallback_stmt = "None"
+        fb_val = ""
     return (
         f'"{py_q}" -S -c '
-        f'"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; '
-        f'runpy.run_path(p,run_name=\'__main__\') if os.path.isfile(p) else {fallback_stmt}" '
+        f'"import os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; f=\'{fb_val}\'; sys.argv=[p]+sys.argv[2:]; '
+        f'exec(\'try:\\n runpy.run_path(p,run_name=m) if os.path.isfile(p) else (f and print(f))\\nexcept Exception:\\n f and print(f)\')" '
         f'"{sp}" {event_arg}'
     )
 
@@ -237,8 +266,9 @@ def install_cursor_hook(script_path: Optional[Path] = None, hooks_path: Optional
             raw = cfg_path.read_text(encoding="utf-8-sig").strip()
             if raw:
                 loaded = json.loads(raw)
-                if isinstance(loaded, dict):
-                    data = loaded
+                if not isinstance(loaded, dict):
+                    return False, f"Unexpected JSON root in {cfg_path}"
+                data = loaded
         if "version" not in data:
             data["version"] = 1
         hooks = data.get("hooks")
@@ -341,7 +371,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     host = (u.hostname or "127.0.0.1").strip("[]")
     req_port = u.port or 47821
     path = u.path or "/api/event"
-    port = req_port
+    target_ports: List[int] = [req_port]
+    idlecrews_offline = False
 
     if sys.platform == "win32":
         cand_ports = {req_port} if env_url else set(FALLBACK_PORTS)
@@ -351,27 +382,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         listening = _win32_listening_ports(cand_ports)
         if listening is not None:
             if not listening:
-                _emit_cursor_allow_json(cli_ev)
-                return 0
-            if pid_port and pid_port in listening:
-                port = pid_port
-            elif req_port in listening:
-                port = req_port
+                if cli_ev:
+                    _emit_cursor_allow_json(cli_ev)
+                    return 0
+                idlecrews_offline = True
             else:
-                port = min(listening)
+                ordered: List[int] = []
+                for p_try in ([pid_port] if pid_port else []) + [req_port] + sorted(listening):
+                    if p_try and p_try in listening and p_try not in ordered:
+                        ordered.append(p_try)
+                target_ports = ordered
+    elif not env_url:
+        pid_port = _read_overlay_pid_port()
+        ordered = []
+        for p_try in ([pid_port] if pid_port else []) + list(FALLBACK_PORTS):
+            if p_try and p_try not in ordered:
+                ordered.append(p_try)
+        target_ports = ordered
 
     try:
-        raw_bytes = sys.stdin.buffer.read(262144) if hasattr(sys.stdin, "buffer") else sys.stdin.read(262144).encode("utf-8")
+        raw_bytes = sys.stdin.buffer.read(4 * 1024 * 1024) if hasattr(sys.stdin, "buffer") else sys.stdin.read(4 * 1024 * 1024).encode("utf-8")
         raw = raw_bytes.decode("utf-8", errors="replace")
         hook_data = json.loads(raw) if raw.strip() else {}
         if not isinstance(hook_data, dict):
             hook_data = {}
     except Exception:
-        hook_data = {}
+        _emit_cursor_allow_json(cli_ev)
+        return 0
 
     ev = str(hook_data.get("hook_event_name") or (args[0] if args else "afterFileEdit")).strip()
     ev_low = ev.lower()
-    conv_id = str(hook_data.get("conversation_id") or hook_data.get("generation_id") or "cursor-main")[:36]
+    if idlecrews_offline:
+        _emit_cursor_allow_json(ev_low)
+        return 0
+    conv_id = str(hook_data.get("conversation_id") or hook_data.get("generation_id") or "").strip()[:36]
+    if not conv_id:
+        _emit_cursor_allow_json(ev_low)
+        return 0
     roots = hook_data.get("workspace_roots")
     try:
         fallback_cwd = os.getcwd()
@@ -381,22 +428,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     project = os.path.basename(first_root.rstrip("/\\")) or "Cursor"
     sub_id = str(hook_data.get("subagent_id") or hook_data.get("agent_id") or "").strip()[:24]
 
-    if ev_low == "subagentstop" and sub_id:
-        payload: Dict[str, Any] = {"id": f"cursor-sub-{sub_id}", "remove": True}
-    elif ev_low == "subagentstart" and sub_id:
-        payload = {
-            "id": f"cursor-sub-{sub_id}",
-            "parent_id": f"cursor-{conv_id}",
-            "is_subagent": True,
-            "name": str(hook_data.get("subagent_type") or "Subagent")[:24],
-            "project": project,
-            "role": "subagent",
-            "source": "cursor",
-            "tool": "cursor",
-            "activity": "thinking",
-            "zone": "working",
-            "detail": "Subagent working",
-        }
+    if ev_low in ("subagentstop", "subagentstart"):
+        if not sub_id:
+            _emit_cursor_allow_json(ev_low)
+            return 0
+        if ev_low == "subagentstop":
+            payload: Dict[str, Any] = {"id": f"cursor-sub-{sub_id}", "remove": True}
+        else:
+            payload = {
+                "id": f"cursor-sub-{sub_id}",
+                "parent_id": f"cursor-{conv_id}",
+                "is_subagent": True,
+                "name": str(hook_data.get("subagent_type") or "Subagent")[:24],
+                "project": project,
+                "role": "subagent",
+                "source": "cursor",
+                "tool": "cursor",
+                "activity": "thinking",
+                "zone": "working",
+                "detail": "Subagent working",
+            }
     else:
         if ev_low == "stop":
             act, zone, det = "idle", "ready", "Ready at HUB"
@@ -412,22 +463,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             zone, det = "working", f"Running {tname}" if tname else "Running MCP tool"
         else:
             act, zone, det = "thinking", "working", "Working"
+        cid = f"cursor-sub-{sub_id}" if sub_id else f"cursor-{conv_id}"
         payload = {
-            "id": f"cursor-{conv_id}",
-            "name": f"Cursor · {project}",
+            "id": cid,
+            "name": (str(hook_data.get("subagent_type") or "Subagent")[:24] if sub_id else f"Cursor · {project}"),
             "project": project,
-            "role": "captain",
+            "role": "subagent" if sub_id else "captain",
+            "is_subagent": bool(sub_id),
             "source": "cursor",
             "tool": "cursor",
             "activity": act,
             "zone": zone,
             "detail": det,
         }
+        if sub_id:
+            payload["parent_id"] = f"cursor-{conv_id}"
         if ev_low == "beforesubmitprompt":
             payload["new_turn"] = True
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    _fast_post_json(host, port, path, body, timeout=0.25)
+    for p_try in target_ports:
+        if _fast_post_json(host, p_try, path, body, timeout=0.25):
+            break
     _emit_cursor_allow_json(ev_low)
     return 0
 

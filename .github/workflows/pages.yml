@@ -5,6 +5,8 @@ on:
     branches: [main, master]
     paths:
       - "ui/**"
+      - "docs/assets/hero_demo_dark.png"
+      - "packaging/IdleCrews.ico"
       - "scripts/build_web_demo.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -32,8 +34,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build static zero-backend Live Web Demo
-        run: python scripts/build_web_demo.py --out dist/web_demo --verify
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build & verify static zero-backend Live Web Demo
+        run: |
+          python scripts/build_web_demo.py --out dist/web_demo --verify
+          python -c "import pathlib, subprocess; [subprocess.run(['node', '--check', str(p)], check=True) for p in sorted(pathlib.Path('dist/web_demo').rglob('*.js'))]; print('Web Demo JS syntax OK')"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

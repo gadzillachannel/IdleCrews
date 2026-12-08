@@ -59,6 +59,22 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+_EXPLICIT_MIME: dict[str, str] = {
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".css": "text/css",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
 class IdleCrewsServer:
     """Serves the 3D stage UI, privacy controls, resource/token metrics, and SSE stream."""
 
@@ -87,6 +103,8 @@ class IdleCrewsServer:
         self._cached_digest: str = ""
         self._cached_at_mono: float = 0.0
         self._httpd: Optional[ThreadingHTTPServer] = None
+        self._serve_lock = threading.Lock()
+        self._serving: bool = False
         self._active_stamp = get_logs_dir() / ".idlecrews_active"
         self._last_active_touch_mono: Optional[float] = None
         self._sse_lock = threading.Lock()
@@ -133,6 +151,7 @@ class IdleCrewsServer:
         if isinstance(d_digest.get("telemetry"), dict):
             t_copy = dict(d_digest["telemetry"])
             t_copy.pop("ts", None)
+            t_copy.pop("uptime_sec", None)
             if isinstance(t_copy.get("idlecrews_app"), dict):
                 app_copy = dict(t_copy["idlecrews_app"])
                 app_copy.pop("uptime_sec", None)
@@ -170,6 +189,10 @@ class IdleCrewsServer:
 
         self._poller_thread = threading.Thread(target=_loop, name="idlecrews-poller", daemon=True)
         self._poller_thread.start()
+
+    def _invalidate_snapshot_cache(self) -> None:
+        with self._cache_lock:
+            self._cached_snap = None
 
     def _get_cached_snapshot(self, force_fresh: bool = False) -> Tuple[Any, str, str]:
         with self._cache_lock:
@@ -258,7 +281,7 @@ class IdleCrewsServer:
                         return True
                     try:
                         ip = ipaddress.ip_address(hn)
-                        return ip.is_loopback or ip.is_private or ip.is_link_local
+                        return (not ip.is_unspecified) and (ip.is_loopback or ip.is_private or ip.is_link_local)
                     except ValueError:
                         return False
                 return False
@@ -314,6 +337,8 @@ class IdleCrewsServer:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -397,10 +422,13 @@ class IdleCrewsServer:
 
                 if path == "/api/stream":
                     with srv._sse_lock:
-                        if srv._sse_clients >= srv._max_sse_clients:
-                            self._send_json({"ok": False, "error": "too many stream clients"}, status=429)
-                            return
-                        srv._sse_clients += 1
+                        too_many = srv._sse_clients >= srv._max_sse_clients
+                        if not too_many:
+                            srv._sse_clients += 1
+                    if too_many:
+                        self.close_connection = True
+                        self._send_json({"ok": False, "error": "too many stream clients"}, status=429)
+                        return
                     try:
                         # Always close SSE socket on exit so HTTP/1.1 keep-alive never stalls 5s on stop() or client timeout!
                         self.close_connection = True
@@ -457,7 +485,9 @@ class IdleCrewsServer:
                     self._send_json({"ok": False, "error": "not found"}, status=404)
                     return
 
-                ctype, _ = mimetypes.guess_type(str(target))
+                ctype = _EXPLICIT_MIME.get(target.suffix.lower())
+                if not ctype:
+                    ctype, _ = mimetypes.guess_type(str(target))
                 ctype = ctype or "application/octet-stream"
                 needs_charset = ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml")
                 data = target.read_bytes()
@@ -470,7 +500,13 @@ class IdleCrewsServer:
                 self.wfile.write(data)
 
             def do_POST(self) -> None:
+                # Never allow HTTP/1.1 keep-alive request smuggling when rejecting a POST before draining its body!
+                if self.headers.get("Transfer-Encoding"):
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "transfer-encoding not supported"}, status=501)
+                    return
                 if not self._is_host_allowed():
+                    self.close_connection = True
                     self._send_json({"ok": False, "error": "forbidden host"}, status=403)
                     return
                 parsed = urlparse(self.path)
@@ -478,30 +514,49 @@ class IdleCrewsServer:
 
                 # Strict browser CSRF defense (Origin + Referer + Sec-Fetch-Site + Content-Type) while keeping local scripts/curl working!
                 if not self._is_same_origin_request():
+                    self.close_connection = True
                     self._send_json({"ok": False, "error": "forbidden origin"}, status=403)
                     return
 
                 # Desktop overlay control endpoints are strictly loopback-only even when --allow-lan is set!
                 if path.startswith("/api/overlay/") and not self._is_loopback_client():
+                    self.close_connection = True
                     self._send_json({"ok": False, "error": "loopback only"}, status=403)
                     return
 
+                cl_values = self.headers.get_all("Content-Length") or []
+                if len(cl_values) > 1:
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "duplicate content-length"}, status=400)
+                    return
+                raw_cl_str = (cl_values[0] if cl_values else "0").strip()
                 try:
-                    raw_len = int(self.headers.get("Content-Length", "0") or 0)
+                    raw_len = int(raw_cl_str) if raw_cl_str else 0
                 except ValueError:
-                    raw_len = 0
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "invalid content-length"}, status=400)
+                    return
+                if raw_len < 0:
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "invalid content-length"}, status=400)
+                    return
                 has_browser_origin = bool(self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site"))
                 if raw_len > 0 or has_browser_origin:
                     ct_hdr = (self.headers.get("Content-Type") or "").strip().lower()
                     if (ct_hdr and not ct_hdr.startswith("application/json")) or (has_browser_origin and not ct_hdr):
+                        self.close_connection = True
                         self._send_json({"ok": False, "error": "unsupported content-type"}, status=415)
                         return
                 if raw_len > 512 * 1024:
                     self.close_connection = True
                     self._send_json({"ok": False, "error": "payload too large"}, status=413)
                     return
-                length = max(0, raw_len)
+                length = raw_len
                 body = self.rfile.read(length) if length > 0 else b""
+                if length > 0 and len(body) < length:
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "incomplete body"}, status=400)
+                    return
                 if length > 0:
                     def _reject_nonfinite(tok: str) -> Any:
                         raise ValueError(f"non-finite JSON constant: {tok}")
@@ -524,6 +579,7 @@ class IdleCrewsServer:
                         persist = data.get("persist", True) is True
                         with srv._lock:
                             srv.engine.set_mode(mode, persist=persist)
+                        srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, "mode": mode})
@@ -545,6 +601,7 @@ class IdleCrewsServer:
                                 shuffle=raw_shuffle,
                                 theme=data.get("theme") if "theme" in data else None,
                             )
+                        srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, **st})
@@ -560,6 +617,7 @@ class IdleCrewsServer:
                     if pmode in ("safe", "minimal", "full"):
                         with srv._lock:
                             srv.engine.set_privacy_mode(pmode)
+                        srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, "privacy_mode": pmode})
@@ -571,6 +629,7 @@ class IdleCrewsServer:
                     try:
                         with srv._lock:
                             lg = srv.engine.set_language(data.get("language"))
+                        srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, **lg})
@@ -587,6 +646,7 @@ class IdleCrewsServer:
                     if sid:
                         with srv._lock:
                             srv.engine.rename_session(sid, alias)
+                        srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         self._send_json({"ok": True, "session_id": sid, "alias": alias})
                         return
@@ -694,7 +754,10 @@ class IdleCrewsServer:
 
     def start_background(self) -> threading.Thread:
         self._stop_ev.clear()
-        self._httpd = _ReusableThreadingHTTPServer((self.host, self.port), self._make_handler())
+        httpd = _ReusableThreadingHTTPServer((self.host, self.port), self._make_handler())
+        with self._serve_lock:
+            self._httpd = httpd
+            self._serving = False
         # Touch active stamp ONLY after bind succeeds (never leave stale stamp on bind failure!)
         self._touch_active_stamp(force=True)
         if sys.platform != "win32":
@@ -703,7 +766,19 @@ class IdleCrewsServer:
             except OSError:
                 pass
         self._start_poller()
-        th = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True)
+
+        def _run_bg() -> None:
+            with self._serve_lock:
+                if self._stop_ev.is_set() or self._httpd is not httpd:
+                    return
+                self._serving = True
+            try:
+                httpd.serve_forever(poll_interval=0.25)
+            finally:
+                with self._serve_lock:
+                    self._serving = False
+
+        th = threading.Thread(target=_run_bg, daemon=True)
         th.start()
         return th
 
@@ -716,13 +791,16 @@ class IdleCrewsServer:
                 poller.join(timeout=1.5)
             except Exception:
                 pass
-        httpd = self._httpd
-        self._httpd = None
+        with self._serve_lock:
+            httpd = self._httpd
+            was_serving = self._serving
+            self._httpd = None
         if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                pass
+            if was_serving:
+                try:
+                    httpd.shutdown()
+                except Exception:
+                    pass
             try:
                 httpd.server_close()
             except Exception:
@@ -731,7 +809,10 @@ class IdleCrewsServer:
 
     def serve_forever(self, on_bound=None) -> None:
         self._stop_ev.clear()
-        self._httpd = _ReusableThreadingHTTPServer((self.host, self.port), self._make_handler())
+        httpd = _ReusableThreadingHTTPServer((self.host, self.port), self._make_handler())
+        with self._serve_lock:
+            self._httpd = httpd
+            self._serving = False
         self._touch_active_stamp(force=True)
         if sys.platform != "win32":
             try:
@@ -745,6 +826,12 @@ class IdleCrewsServer:
             except Exception:
                 pass
         try:
-            self._httpd.serve_forever(poll_interval=0.25)
+            with self._serve_lock:
+                if self._stop_ev.is_set() or self._httpd is not httpd:
+                    return
+                self._serving = True
+            httpd.serve_forever(poll_interval=0.25)
         finally:
+            with self._serve_lock:
+                self._serving = False
             self.stop()

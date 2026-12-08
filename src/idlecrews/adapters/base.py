@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from idlecrews.schema import CommPulse, CrewMember
 
@@ -14,6 +14,6 @@ class AgentAdapter(ABC):
     name: str = "base"
 
     @abstractmethod
-    def poll(self, now: float) -> Tuple[List[CrewMember], List[CommPulse]]:
+    def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
         """Collect current crew states and any new communication pulses."""
         raise NotImplementedError

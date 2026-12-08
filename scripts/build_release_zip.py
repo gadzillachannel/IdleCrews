@@ -107,9 +107,16 @@ def scan_for_leaks(files: list[Path]) -> list[str]:
     return issues
 
 
+def _read_version() -> str:
+    init_py = (ROOT / "src" / "idlecrews" / "__init__.py").read_text(encoding="utf-8")
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', init_py)
+    return m.group(1) if m else "1.0.0"
+
+
 def main() -> int:
+    ver = _read_version()
     parser = argparse.ArgumentParser(description="Build clean public release ZIP for IdleCrews")
-    parser.add_argument("--out", default=str(ROOT / "dist" / "IdleCrews-v1.0.0.zip"), help="Output ZIP path")
+    parser.add_argument("--out", default=str(ROOT / "dist" / f"IdleCrews-v{ver}-source.zip"), help="Output ZIP path")
     parser.add_argument("--verify", action="store_true", help="Run leak verification (always enforced)")
     args = parser.parse_args()
 

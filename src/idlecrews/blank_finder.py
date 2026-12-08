@@ -304,7 +304,36 @@ def focus_ai_window(
         _, _, hwnd, title = matches[0]
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
-        win32gui.SetForegroundWindow(hwnd)
+        attached = False
+        cur_tid = 0
+        fg_tid = 0
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+            cur_tid = int(k32.GetCurrentThreadId())
+            fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+            if fg_hwnd and fg_hwnd != hwnd:
+                fg_tid = int(u32.GetWindowThreadProcessId(ctypes.c_void_p(fg_hwnd), None))
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(u32.AttachThreadInput(cur_tid, fg_tid, True))
+        except Exception:
+            attached = False
+        try:
+            try:
+                win32gui.BringWindowToTop(hwnd)
+            except Exception:
+                pass
+            win32gui.SetForegroundWindow(hwnd)
+        finally:
+            if attached and cur_tid and fg_tid:
+                try:
+                    import ctypes
+                    ctypes.windll.user32.AttachThreadInput(cur_tid, fg_tid, False)
+                except Exception:
+                    pass
         return title
     except Exception:
         return None
@@ -1434,6 +1463,7 @@ class BlankPersistenceTracker:
         self.gw = grid_w
         self.gh = grid_h
         self._win_sig: Optional[Tuple[int, int, int, int]] = None
+        self._grid_origin_sig: Optional[Tuple[int, int, int, int]] = None
         self._ema: List[float] = []
         self._change_ema: List[float] = []
         self._live_inst: List[float] = []
@@ -1453,6 +1483,7 @@ class BlankPersistenceTracker:
 
     def reset(self) -> None:
         self._win_sig = None
+        self._grid_origin_sig = None
         self._ema = []
         self._change_ema = []
         self._live_inst = []
@@ -1505,13 +1536,15 @@ class BlankPersistenceTracker:
         return max(min_x, min(max_x, scr_x)), max(min_y, min(max_y, scr_y))
 
     def _ensure_grid(self, crop_rect: Tuple[int, int, int, int]) -> None:
-        if self._win_sig is not None:
-            ol, ot, or_, ob = self._win_sig
+        if self._win_sig is not None and self._grid_origin_sig is not None:
+            ol, ot, or_, ob = self._grid_origin_sig
             cl, ct, cr, cb = crop_rect
-            if abs((cr - cl) - (or_ - ol)) <= 64 and abs((cb - ct) - (ob - ot)) <= 64 and abs(cl - ol) <= 64 and abs(ct - ot) <= 64:
+            # Compare against immutable _grid_origin_sig (<= 16px) so repeated small window drags NEVER silently drift the heatmap!
+            if abs((cr - cl) - (or_ - ol)) <= 16 and abs((cb - ct) - (ob - ot)) <= 16 and abs(cl - ol) <= 16 and abs(ct - ot) <= 16:
                 self._win_sig = crop_rect
                 return
         self._win_sig = crop_rect
+        self._grid_origin_sig = crop_rect
         n = self.gw * self.gh
         # Neutral initial prior (0.28) -> zones must PROVE themselves clean & static across multiple samples!
         self._ema = [0.28] * n
@@ -2474,6 +2507,8 @@ class BlankPersistenceTracker:
         gw, gh = self.gw, self.gh
 
         disk_w, disk_h = stage_disk_size(overlay_w, overlay_h)
+        if cw < disk_w + 16 or ch < disk_h + 16:
+            return None
         box_w = max(4, min(gw - 2, int(round(disk_w * gw / float(cw)))))
         box_h = max(4, min(gh - 2, int(round(disk_h * gh / float(ch)))))
         if box_w >= gw or box_h >= gh:
@@ -2520,6 +2555,8 @@ class BlankPersistenceTracker:
                 avg_streak = st_sum / float(cnt)
                 avg_luma = l_sum / float(cnt)
                 avg_long = lg_sum / float(cnt)
+                if avg_luma < 1.5:
+                    continue
 
                 disk_x = int(round(cl + gx * (cw / float(gw))))
                 disk_y = int(round(ct + gy * (ch / float(gh))))
@@ -2551,6 +2588,8 @@ class BlankPersistenceTracker:
                     avg_streak = st_sum / float(cnt)
                     avg_luma = l_sum / float(cnt)
                     avg_long = lg_sum / float(cnt)
+                    if avg_luma < 1.5:
+                        continue
                 cand_cx = scr_x + overlay_w * 0.5
                 cand_cy = scr_y + overlay_h * 0.5
 
@@ -2686,6 +2725,8 @@ class BlankPersistenceTracker:
             sizes = [(overlay_w, overlay_h)]
 
         for w, h in sizes:
+            if w >= cw or h >= ch:
+                continue
             bw = max(4, min(gw - 1, int(round(w / cell_w))))
             bh = max(4, min(gh - 1, int(round(h / cell_h))))
             if bw >= gw or bh >= gh:

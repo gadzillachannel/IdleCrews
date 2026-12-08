@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +33,11 @@ def get_repo_root() -> Path:
     """Return the application install directory (exe parent when frozen, repo root otherwise)."""
     if is_frozen():
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[2]
+    here = Path(__file__).resolve()
+    # Only walk up two levels to repo root when running from a source checkout (<repo>/src/idlecrews/paths.py).
+    if here.parent.parent.name == "src":
+        return here.parents[2]
+    return here.parent
 
 
 def get_bundle_root() -> Path:
@@ -41,7 +47,7 @@ def get_bundle_root() -> Path:
         if meipass:
             return Path(meipass).resolve()
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[2]
+    return get_repo_root()
 
 
 def set_debug_logging(enabled: bool) -> None:
@@ -73,14 +79,20 @@ def _os_app_data_dir() -> Path:
 
 
 def _dir_is_writable(path: Path) -> bool:
+    probe: Optional[Path] = None
     try:
         path.mkdir(parents=True, exist_ok=True)
-        probe = path / f".ic_write_probe_{os.getpid()}"
+        probe = path / f".ic_write_probe_{os.getpid()}_{threading.get_ident()}_{uuid.uuid4().hex[:6]}"
         with probe.open("wb") as fh:
             fh.write(b"1")
         probe.unlink(missing_ok=True)
         return True
     except OSError:
+        if probe is not None:
+            try:
+                probe.unlink(missing_ok=True)
+            except OSError:
+                pass
         return False
 
 

@@ -897,6 +897,11 @@
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.json();
         });
+      // Overlay mutation helper: parses JSON error payloads even on HTTP 400/403 so user-facing error toasts always fire!
+      const fetchOverlayJson = (url, opts = {}, timeoutMs = 4000) =>
+        fetchWithTimeout(url, opts, timeoutMs).then((r) =>
+          r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
+        );
 
       const canvas = document.getElementById("stage");
       const connDot = document.getElementById("connDot");
@@ -985,7 +990,7 @@
       if (renameInput) {
         renameInput.addEventListener("keydown", (e) => {
           if (e.key === "Enter") { e.preventDefault(); closeRenameModal(true); }
-          else if (e.key === "Escape") { e.preventDefault(); closeRenameModal(false); }
+          else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeRenameModal(false); }
         });
       }
       if (renameModal) {
@@ -1011,6 +1016,7 @@
       const stage = new IdleCrewsStage(canvas, {
         darkTheme: initThemeParam !== "light",
         transparentBg: isChroma,
+        isOverlay,
         targetFps,
         autoOrbit: initOrbit,
         autoDim: initDim,
@@ -1064,7 +1070,8 @@
       const btnDismissEmpty = document.getElementById("btnDismissEmpty");
       let emptyDismissed = false;
       if (emptyObsUrl) {
-        emptyObsUrl.textContent = `${window.location.origin}/?obs=1&fps=60`;
+        const obsBase = window.__IDLECREWS_STATIC_DEMO__ ? "http://127.0.0.1:47821" : window.location.origin;
+        emptyObsUrl.textContent = `${obsBase}/?obs=1&fps=60`;
       }
       const wireCopyCode = (el) => {
         if (!el) return;
@@ -1332,20 +1339,25 @@
         lastOverlayRev = 0;
         lastBounceSeq = -1;
         overlayStateLoaded = false;
+        initViewportAcked = false;
         if (stage && stage.seenPulses) stage.seenPulses.clear();
         fetchOverlayState();
-        if (sendViewportFn) sendViewportFn(true);
+        const vpPromise = sendViewportFn ? Promise.resolve(sendViewportFn(true)) : Promise.resolve();
         if (isOverlay && quickMenu && quickMenu.classList.contains("open")) {
           if (isClickThrough) {
             setQuickMenuOpen(false, false);
           } else {
-            lastMenuToggleTs = performance.now();
-            const seq = ++menuSeq;
-            fetchWithTimeout("/api/overlay/settings", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ menu_open: true, menu_seq: seq }),
-            }, 3000).catch(() => {});
+            // Re-assert menu_open strictly AFTER viewport init completes so init:true doesn't clear _menu_open!
+            vpPromise.finally(() => {
+              if (!quickMenu || !quickMenu.classList.contains("open") || overlayState.click_through) return;
+              lastMenuToggleTs = performance.now();
+              const seq = ++menuSeq;
+              fetchWithTimeout("/api/overlay/settings", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ menu_open: true, menu_seq: seq }),
+              }, 3000).catch(() => {});
+            });
           }
         }
       }
@@ -1434,7 +1446,7 @@
         es.onopen = () => {
           connDot.style.background = "#34d399";
           if (sseHadOpen) {
-            handleServerRestart(serverBootId);
+            handleServerRestart(serverBootId, Boolean(overlayState.click_through));
           }
           sseHadOpen = true;
         };
@@ -1506,9 +1518,10 @@
               // Bidirectional menu_open reconciliation so backend & DOM NEVER deadlock out of sync!
               const menuAge = performance.now() - lastMenuToggleTs;
               const renameOpen = Boolean(renameModal && renameModal.classList.contains("open"));
+              const consentOpen = Boolean(consentModal && consentModal.classList.contains("open"));
               if (c.menu_open === false && quickMenu.classList.contains("open") && menuAge > 1200) {
                 setQuickMenuOpen(false, false);
-              } else if (c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && menuAge > 2000 && overlayState.available) {
+              } else if (c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && !consentOpen && menuAge > 2000 && overlayState.available) {
                 lastMenuToggleTs = performance.now();
                 fetchWithTimeout("/api/overlay/settings", {
                   method: "POST",
@@ -1539,9 +1552,8 @@
                 document.body.classList.remove("overlay-hovered");
                 drawer.classList.remove("open");
                 document.body.classList.remove("drawer-open");
-                consentModal.classList.remove("open");
+                closeConsentModal(false);
                 closeRenameModal(false);
-                pendingConsentAction = "auto_blank";
                 setQuickMenuOpen(false, false);
                 cancelActiveWinInteraction();
                 stage.setExternalPointer(c.x, c.y, inside);
@@ -1768,30 +1780,65 @@
       }
       const syncBlankButtons = syncOverlayMenus;
 
+      let consentPausedDodge = false;
+      function openConsentModal(action) {
+        pendingConsentAction = action || "auto_blank";
+        if (!consentModal) return;
+        const wasOpen = consentModal.classList.contains("open");
+        consentModal.classList.add("open");
+        if (!wasOpen && overlayState && overlayState.available && !quickMenu.classList.contains("open")) {
+          consentPausedDodge = true;
+          lastMenuToggleTs = performance.now();
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: true, menu_seq: ++menuSeq }),
+          }, 2000).catch(() => {});
+        }
+      }
+      function closeConsentModal(notifyResume = true) {
+        if (consentModal) consentModal.classList.remove("open");
+        pendingConsentAction = "auto_blank";
+        const resume = consentPausedDodge;
+        consentPausedDodge = false;
+        if (notifyResume && resume && overlayState && overlayState.available && !quickMenu.classList.contains("open") && !(renameModal && renameModal.classList.contains("open"))) {
+          lastMenuToggleTs = performance.now();
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
+          }, 2000).catch(() => {});
+        }
+      }
+
       function postOverlaySettings(patch, toastMsg) {
         const bodyObj = (overlayToken && patch && typeof patch === "object")
           ? Object.assign({ overlay_token: overlayToken }, patch)
           : patch;
-        return fetchJson("/api/overlay/settings", {
+        return fetchOverlayJson("/api/overlay/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(bodyObj),
         }, 4000)
           .then((res) => {
             if (res && res.needs_consent) {
-              pendingConsentAction = patch && patch.snap_another ? "snap_another" : "auto_blank";
-              consentModal.classList.add("open");
+              overlayState.consented = false;
+              syncOverlayMenus();
+              openConsentModal(patch && patch.snap_another ? "snap_another" : "auto_blank");
               return res;
             }
             if (res && res.ok) {
               applyOverlayPatch(res);
               document.body.classList.toggle("click-through", Boolean(overlayState.click_through));
               syncOverlayMenus();
+              if ((styleState.theme || "auto") === "auto") applyUiTheme();
               if (res.hook_error) {
                 showToast(tr("toast.hook_error"));
               } else if (toastMsg) {
                 showToast(toastMsg);
               }
+            } else if (res && res.error) {
+              showToast(res.error === "invalid overlay token" ? tr("toast.desktop_only") : String(res.error));
             }
             return res;
           })
@@ -1941,22 +1988,27 @@
 
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          // Dismiss only the topmost open modal/layer per Escape press!
           if (renameModal && renameModal.classList.contains("open")) {
             closeRenameModal(false);
-          }
-          if (consentModal.classList.contains("open")) {
-            consentModal.classList.remove("open");
-            pendingConsentAction = "auto_blank";
-          }
-          if (quickMenu.classList.contains("open")) setQuickMenuOpen(false, true);
-          if (drawer.classList.contains("open")) {
+          } else if (consentModal && consentModal.classList.contains("open")) {
+            closeConsentModal(true);
+          } else if (quickMenu.classList.contains("open")) {
+            setQuickMenuOpen(false, true);
+          } else if (drawer.classList.contains("open")) {
             drawer.classList.remove("open");
             document.body.classList.remove("drawer-open");
           }
         }
       });
       document.addEventListener("pointerdown", (e) => {
-        if (quickMenu.classList.contains("open") && !quickMenu.contains(e.target) && e.target !== btnMenuMini) {
+        if (
+          quickMenu.classList.contains("open")
+          && !quickMenu.contains(e.target)
+          && e.target !== btnMenuMini
+          && !(consentModal && consentModal.contains(e.target))
+          && !(renameModal && renameModal.contains(e.target))
+        ) {
           setQuickMenuOpen(false, true);
         }
       });
@@ -1970,9 +2022,9 @@
       const overlayToken = (qs.get("ot") || "").trim();
       if (isOverlay && overlayToken) {
         const sendViewport = (isInit = false) => {
-          if (overlayStateLoaded && !overlayState.available) return;
+          if (overlayStateLoaded && !overlayState.available) return Promise.resolve();
           const wantInit = Boolean(isInit || !initViewportAcked);
-          fetchWithTimeout("/api/overlay/viewport", {
+          return fetchWithTimeout("/api/overlay/viewport", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2035,43 +2087,59 @@
           return;
         }
         if (!overlayState.consented) {
-          pendingConsentAction = "auto_blank";
-          consentModal.classList.add("open");
+          openConsentModal("auto_blank");
           return;
         }
-        fetchJson("/api/overlay/blank", {
+        fetchOverlayJson("/api/overlay/blank", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ enabled: true, snap_now: true }),
         }, 4000).then((res) => {
-          applyOverlayPatch(res);
-          syncOverlayMenus();
+          if (res && res.needs_consent) {
+            overlayState.consented = false;
+            syncOverlayMenus();
+            openConsentModal("auto_blank");
+            return;
+          }
+          if (res && res.ok) {
+            applyOverlayPatch(res);
+            syncOverlayMenus();
+            if ((styleState.theme || "auto") === "auto") applyUiTheme();
+          } else if (res && res.error) {
+            showToast(res.error === "invalid overlay token" ? tr("toast.desktop_only") : String(res.error));
+          }
         }).catch(() => {});
       }
 
       btnBlankTop.onclick = requestToggleAutoBlank;
       btnBlankMini.onclick = requestToggleAutoBlank;
       document.getElementById("btnConsentCancel").onclick = () => {
-        consentModal.classList.remove("open");
-        pendingConsentAction = "auto_blank";
+        closeConsentModal(true);
       };
       document.getElementById("btnConsentAllow").onclick = () => {
-        consentModal.classList.remove("open");
         const act = pendingConsentAction;
-        pendingConsentAction = "auto_blank";
+        closeConsentModal(true);
+        if (!overlayToken && !overlayState.consented) {
+          showToast(tr("toast.desktop_only"));
+          return;
+        }
         const tokPatch = overlayToken ? { overlay_token: overlayToken } : {};
         if (act === "snap_another") {
           postOverlaySettings(Object.assign({ consent_granted: true, snap_another: true }, tokPatch), tr("toast.jumping"));
           return;
         }
-        fetchJson("/api/overlay/blank", {
+        fetchOverlayJson("/api/overlay/blank", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(Object.assign({ consent_granted: true, enabled: true, snap_now: true }, tokPatch)),
         }, 4000).then((res) => {
-          applyOverlayPatch(res);
-          overlayState.consented = true;
-          syncBlankButtons();
+          if (res && res.ok) {
+            applyOverlayPatch(res);
+            syncBlankButtons();
+            if ((styleState.theme || "auto") === "auto") applyUiTheme();
+          } else if (res && res.error) {
+            showToast(res.error === "invalid overlay token" ? tr("toast.desktop_only") : String(res.error));
+          }
         }).catch(() => {});
       };
 

@@ -11,7 +11,7 @@
 ## จุดเด่นหลัก
 - **0 AI Tokens:** อ่านเฉพาะไฟล์ log บนเครื่องและสถานะ localhost แบบอ่านอย่างเดียว ไม่เรียก LLM ไม่ส่งข้อมูลขึ้นคลาวด์
 - **~0 MB App VRAM (โหมด Windows Overlay):** เรนเดอร์ด้วย Canvas 2D แท้ ไม่แย่ง VRAM จากเกมหรือ ComfyUI/Ollama
-- **ตรวจจับอัตโนมัติทันที (ไม่ต้องตั้งค่า):** Antigravity IDE, **Claude Code**, **OpenAI Codex CLI**, **ComfyUI** (ทั้งแบบ Portable `:8188` และ Desktop `:8000`), **SD WebUI Forge / A1111** (`:7860` — เพิ่ม `--api` ใน `webui-user.bat` เพื่อโชว์ % และ Step จริง!), **Ollama**, **LM Studio**, KoboldCPP และ llama.cpp
+- **ตรวจจับอัตโนมัติทันที (ไม่ต้องตั้งค่า):** Antigravity IDE *(อ่านไฟล์ transcript + metadata ชื่อห้องและโปรเจกต์บนเครื่องแบบเรียลไทม์ 0 setup)*, **Claude Code**, **OpenAI Codex CLI**, **ComfyUI** (ทั้งแบบ Portable `:8188` และ Desktop `:8000`), **SD WebUI Forge / A1111** (`:7860` — เพิ่ม `--api` ใน `webui-user.bat` เพื่อโชว์ % และ Step จริง!), **Ollama**, **LM Studio**, KoboldCPP และ llama.cpp
 - **รองรับภาษาไทยเต็มรูปแบบ:** ทั้งหน้าเมนู, การ์ดเริ่มต้น, ระบบถาดมุมขวาล่าง และกล่องคำพูดน้องๆ (สลับได้ 5 ภาษา: ไทย / English / 日本語 / 中文 / 한국어)
 - **พร้อมถ่ายคลิปและสตรีม OBS:** ใช้ URL `http://127.0.0.1:47821/?obs=1&fps=60&lang=th` ใน OBS Browser Source เพื่อได้พื้นหลังโปร่งใส 32-bit 60 FPS แบบไม่มีปุ่มเมนูบังจอ!
 
@@ -89,7 +89,10 @@
 
 - **ทำงานเฉพาะบนเครื่อง (`127.0.0.1`) เท่านั้น:** ไม่ส่งข้อมูลออกอินเทอร์เน็ต
 - **สิทธิ์สแกนพื้นที่ว่างบนจอ (Auto-Park):** ปิดไว้เป็นค่าเริ่มต้น จะทำงานต่อเมื่อคุณกดอนุญาตเองเท่านั้น อ่านภาพย่อขนาดเล็กใน RAM (~5 ms) ไม่เคยเซฟภาพลงเครื่อง และยกเลิกได้ทุกเมื่อผ่าน **`⚙️ เมนู → 🔒 ถอนสิทธิ์สแกน`** หรือถาดระบบ
-- **ลบโปรแกรมแบบสะอาดหมดจด (Windows):** ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
+- **ลบโปรแกรมแบบสะอาดหมดจด (Windows):**
+  - หากติดตั้งผ่าน **`IdleCrews-v*-windows-setup.exe`**: ถอนการติดตั้งได้จาก Windows **Settings → Installed Apps** (ตัวถอนการติดตั้งจะปิดโปรแกรม ลบฮุกเสริม และถามว่าจะลบ `%LOCALAPPDATA%\IdleCrews\` หรือไม่ให้อัตโนมัติ)
+  - หากใช้แบบ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
+- **รายละเอียดความปลอดภัย & Win32 API:** อ่านเพิ่มเติมได้ใน **[SECURITY.md](SECURITY.md)** และ **[CHANGELOG.md](CHANGELOG.md)**
 - **ลบโปรแกรม (macOS / Linux):** รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
 
 ลิขสิทธิ์โอเพนซอร์ส **GPL-3.0** — Copyright (c) 2026 **Gadzilla Channel**

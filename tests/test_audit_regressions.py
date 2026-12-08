@@ -1,0 +1,499 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Comprehensive regression tests covering security, adapter, hook, and layout fixes."""
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from idlecrews.adapters.antigravity import AntigravityAdapter
+from idlecrews.adapters.claude_code import ClaudeCodeAdapter
+from idlecrews.adapters.demo import DemoAdapter
+from idlecrews.adapters.local_ai import LocalAIAdapter, _parse_ollama_host_port
+from idlecrews.adapters.webhook import WebhookAdapter
+from idlecrews.blank_finder import BlankPersistenceTracker
+from idlecrews.paths import _dir_is_writable
+from idlecrews.privacy import EMAIL_RE, HOST_PORT_RE, PrivacyFilter
+from idlecrews.server import IdleCrewsServer
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script_module(rel_path: str, name: str):
+    p = ROOT / rel_path
+    spec = importlib.util.spec_from_file_location(name, str(p))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ServerHardeningRegressionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self._env_patch = mock.patch.dict(os.environ, {"IDLECREWS_DATA_DIR": self._td.name})
+        self._env_patch.start()
+        self.srv = IdleCrewsServer(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="demo")
+        self.srv.start_background()
+        assert self.srv._httpd is not None
+        self.port = int(self.srv._httpd.server_address[1])
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self._env_patch.stop()
+        self._td.cleanup()
+
+    def test_keepalive_rejected_post_closes_connection_preventing_smuggling(self) -> None:
+        """Early-rejected HTTP/1.1 POST must close socket so unread body cannot smuggle a 2nd request."""
+        smuggled = (
+            "POST /api/privacy HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 16\r\n"
+            "\r\n"
+            '{"mode":"full"}'
+        ).encode("ascii")
+        req1 = (
+            "POST /api/mode HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            "Origin: https://evil.example\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(smuggled)}\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+        ).encode("ascii") + smuggled
+
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3.0) as sock:
+            sock.sendall(req1)
+            chunks = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        raw_resp = b"".join(chunks).decode("latin1", errors="replace")
+        self.assertTrue(raw_resp.startswith("HTTP/1.1 403"), raw_resp[:200])
+        self.assertIn("connection: close", raw_resp.lower())
+        # Crucial: smuggled POST /api/privacy MUST NOT have switched privacy mode from safe -> full!
+        self.assertEqual(self.srv.engine.privacy.mode, "safe")
+
+    def test_rejects_chunked_transfer_encoding_and_duplicate_content_length(self) -> None:
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3.0) as s1:
+            s1.sendall(
+                (
+                    "POST /api/mode HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.port}\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "\r\n"
+                    "0\r\n\r\n"
+                ).encode("ascii")
+            )
+            r1 = s1.recv(4096).decode("latin1", errors="replace")
+        self.assertTrue(r1.startswith("HTTP/1.1 501"), r1[:200])
+
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3.0) as s2:
+            s2.sendall(
+                (
+                    "POST /api/mode HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.port}\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: 10\r\n"
+                    "Content-Length: 15\r\n"
+                    "\r\n"
+                    '{"mode":"live"}'
+                ).encode("ascii")
+            )
+            r2 = s2.recv(4096).decode("latin1", errors="replace")
+        self.assertTrue(r2.startswith("HTTP/1.1 400"), r2[:200])
+
+    def test_explicit_mime_types_and_snapshot_cache_invalidation(self) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
+        conn.request("GET", "/engine3d.js")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual(resp.status, 200)
+        self.assertIn("javascript", (resp.getheader("Content-Type") or "").lower())
+        conn.close()
+
+        # Prime snapshot cache, mutate privacy, and verify immediate visibility without waiting 450ms!
+        conn2 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
+        conn2.request("GET", "/api/state")
+        s1 = json.loads(conn2.getresponse().read().decode("utf-8"))
+        self.assertEqual(s1["stats"]["privacy_mode"], "safe")
+        conn2.request(
+            "POST",
+            "/api/privacy",
+            body=json.dumps({"mode": "minimal"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        r_mut = conn2.getresponse()
+        r_mut.read()
+        self.assertEqual(r_mut.status, 200)
+        conn2.request("GET", "/api/state")
+        s2 = json.loads(conn2.getresponse().read().decode("utf-8"))
+        self.assertEqual(s2["stats"]["privacy_mode"], "minimal")
+        conn2.close()
+
+
+class PrivacyAndPathsRegressionTests(unittest.TestCase):
+    def _make_pf(self, mode: str = "safe") -> PrivacyFilter:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        pf = PrivacyFilter(config_path=Path(td.name) / "privacy.json")
+        pf.set_mode(mode)
+        return pf
+
+    def test_email_and_host_port_regexes_linear_time_no_redos(self) -> None:
+        adversarial = ("a." * 1500) + "!"
+        t0 = time.perf_counter()
+        EMAIL_RE.sub("[email]", adversarial)
+        HOST_PORT_RE.sub("[host]", adversarial)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(dt_ms, 80.0, f"Regex backtracking took {dt_ms:.1f} ms")
+
+    def test_safe_detail_passthrough_blocks_secret_injection_and_allows_local_llm_vram(self) -> None:
+        pf = self._make_pf("safe")
+        secret = "sk-" + "proj-" + "1234567890abcdef123456"
+        # Must NOT pass through injected secret inside parentheses!
+        out = pf.sanitize_detail("terminal", f"Running tests ({secret})")
+        self.assertNotIn("sk-proj-", out)
+        # Valid LocalAIAdapter output with or without VRAM suffix & LM Studio count MUST pass through cleanly!
+        self.assertEqual(pf.sanitize_detail("local_ai", "Local LLM loaded (8.5GB)"), "Local LLM loaded (8.5GB)")
+        self.assertEqual(pf.sanitize_detail("local_ai", "Local LLM loaded (8.5GB VRAM)"), "Local LLM loaded (8.5GB VRAM)")
+        self.assertEqual(pf.sanitize_detail("local_ai", "Local model loaded (1)"), "Local model loaded (1)")
+        # >128-char suffix injection must NEVER bypass passthrough!
+        long_bypass = "Waiting on " + ("9" * 107) + " subagents " + secret
+        self.assertNotIn("sk-proj-", pf.sanitize_detail("waiting", long_bypass))
+
+    def test_camelcase_sensitive_buckets_subagent_gate_and_extra_redaction(self) -> None:
+        pf = self._make_pf("safe")
+        # CamelCase / plural sensitive topic must be bucketed
+        self.assertEqual(pf.sanitize_project("MyPersonalFinance"), "Finance")
+        self.assertEqual(pf.sanitize_project("bankAccounts"), "Finance")
+        # Subagent under a sensitive project must NOT leak raw title
+        sub_name = pf.sanitize_session_name("sub-1", "Payroll Export", is_subagent=True, role="custom", project="MyPersonalFinance")
+        self.assertNotIn("Payroll", sub_name)
+        # Card number, Thai national ID, and cloud/ssh URIs must be redacted
+        pf_full = self._make_pf("full")
+        self.assertNotIn("4111", pf_full.sanitize_detail("coding", "Card 4111-2222-3333-4444"))
+        self.assertNotIn("1100700123456", pf_full.sanitize_detail("coding", "ID 1-1007-00123-45-6"))
+        self.assertNotIn("my-bucket", pf_full.sanitize_detail("coding", "Sync s3://my-bucket/secret.parquet"))
+        self.assertNotIn("prod.host", pf_full.sanitize_detail("coding", "Tunnel ssh://root@prod.host/var"))
+
+    def test_thai_safe_trim_preserves_emoji_zwj_and_thai_tone_sara_aa(self) -> None:
+        # Tone mark + Sara Aa (\u0e49\u0e32 -> ้า) must not split mid-cluster
+        s = "หน้าบ้านสวยมากๆ"
+        out = PrivacyFilter._thai_safe_trim(s, 4)
+        self.assertLessEqual(len(out), 4)
+        self.assertFalse(out[:-1].endswith("\u0e49"))
+
+    def test_paths_dir_is_writable_concurrent_threads_no_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td)
+            results: list[bool] = []
+            lock = threading.Lock()
+
+            def _worker() -> None:
+                ok = True
+                for _ in range(15):
+                    if not _dir_is_writable(target):
+                        ok = False
+                with lock:
+                    results.append(ok)
+
+            threads = [threading.Thread(target=_worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            self.assertEqual(len(results), 8)
+            self.assertTrue(all(results))
+
+
+class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
+    def _write_transcript(self, brain: Path, cid: str, lines: list[dict]) -> None:
+        t = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        t.parent.mkdir(parents=True, exist_ok=True)
+        t.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+    def test_antigravity_long_generic_meta_head_step_index_rollback_and_sqlite_subagent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            brain = root / "brain"
+            cfg = root / "config"
+            cfg.mkdir(parents=True)
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+            cid_cap = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            cid_peer_a = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            cid_peer_b = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+            cid_sub = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+
+            # Create conversation_summaries.db linking cold-started cid_sub -> cid_cap!
+            db_path = root / "conversation_summaries.db"
+            con = sqlite3.connect(str(db_path))
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, project_id TEXT, "
+                "workspace_uris TEXT, parent_conversation_id TEXT, agent_name TEXT)"
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cid_cap, "Main Captain", "", "p-1", '["file:///D:/Projects/DemoApp"]', None, None),
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cid_peer_a, "Peer A", "", "p-1", '["file:///D:/Projects/DemoApp"]', None, None),
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cid_peer_b, "Peer B", "", "p-2", '["file:///D:/Projects/OtherApp"]', None, None),
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cid_sub, "Research Helper", "", "p-1", '["file:///D:/Projects/DemoApp"]', cid_cap, "research"),
+            )
+            con.commit()
+            con.close()
+
+            # Real 156+ char doubled Created/Completed header before "Showing lines 1 to 10"
+            raw_156_meta = (
+                "Created At: 2026-12-08T12:00:00.123456Z\n"
+                "Completed At: 2026-12-08T12:00:01.123456Z\n"
+                "Created At: 2026-12-08T12:00:00.123456Z\n"
+                "Completed At: 2026-12-08T12:00:01.123456Z\n"
+                "Showing lines 1 to 10 of /path/to/app.py\n"
+                "print('hello world')"
+            )
+            # Initial cold boot with all 4 sessions present
+            self._write_transcript(brain, cid_cap, [
+                {"type": "USER_INPUT", "step_index": 9, "created_at": now_iso, "content": "<USER_REQUEST>Ask both peers</USER_REQUEST>"},
+            ])
+            self._write_transcript(brain, cid_peer_a, [
+                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Ready A</USER_REQUEST>"},
+                {"type": "PLANNER_RESPONSE", "created_at": now_iso, "content": "All set"},
+            ])
+            self._write_transcript(brain, cid_peer_b, [
+                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Ready B</USER_REQUEST>"},
+                {"type": "PLANNER_RESPONSE", "created_at": now_iso, "content": "All set"},
+            ])
+            self._write_transcript(brain, cid_sub, [
+                {"type": "USER_INPUT", "created_at": now_iso, "content": "<USER_REQUEST>Inspect code</USER_REQUEST>"},
+                {"type": "PLANNER_RESPONSE", "created_at": now_iso, "tool_calls": [{"name": "read_file", "args": {"Path": "a.py"}}]},
+            ])
+
+            pf = PrivacyFilter(config_path=cfg / "privacy.json")
+            pf.set_mode("full")
+            with mock.patch("idlecrews.adapters.antigravity.get_config_dir", return_value=cfg), \
+                 mock.patch("idlecrews.adapters.antigravity.get_logs_dir", return_value=root / "logs"):
+                ad = AntigravityAdapter(privacy=pf, brain_dir=brain)
+                ad.poll()  # Cold boot
+
+                # Live turn: out-of-order GENERIC where tool #2 (step_index=12 -> peer_b) rejects BEFORE tool #1 (step_index=11 -> peer_a) succeeds!
+                with (brain / cid_cap / ".system_generated" / "logs" / "transcript.jsonl").open("a", encoding="utf-8") as fh:
+                    for ev in (
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": 10,
+                            "created_at": now_iso,
+                            "tool_calls": [
+                                {"name": "send_message", "args": {"Recipient": cid_peer_a, "Message": "hi A"}},
+                                {"name": "send_message", "args": {"Recipient": cid_peer_b, "Message": "hi B"}},
+                            ],
+                        },
+                        {
+                            "type": "GENERIC",
+                            "step_index": 12,
+                            "status": "ERROR",
+                            "created_at": now_iso,
+                            "content": "Encountered error in step execution: cross-project messaging is not allowed",
+                        },
+                        {"type": "GENERIC", "step_index": 11, "created_at": now_iso, "content": raw_156_meta},
+                    ):
+                        fh.write(json.dumps(ev) + "\n")
+                ad._last_discover_at = 0.0
+                ad._last_discover_mono = None
+                crews, _ = ad.poll()
+
+                by_id = {c.id: c for c in crews}
+                # Out-of-order step_index=12 error rolled back ONLY peer_b, keeping peer_a awaiting & awake!
+                self.assertIn(cid_peer_a, ad._tracks[cid_cap].awaiting_peers)
+                self.assertNotIn(cid_peer_b, ad._tracks[cid_cap].awaiting_peers)
+                self.assertEqual(by_id[cid_peer_a].zone, "working")
+                self.assertEqual(by_id[cid_peer_a].answering_peer_id, cid_cap)
+                self.assertEqual(by_id[cid_peer_b].zone, "ready")
+                self.assertIsNone(by_id[cid_peer_b].answering_peer_id)
+                # 156+ char raw tool metadata output did NOT poison session title or leak raw Created At header!
+                self.assertNotIn("Created At", by_id[cid_cap].name)
+                self.assertNotIn("Showing lines", by_id[cid_cap].detail)
+                # Cold-started subagent linked via SQLite parent_conversation_id!
+                self.assertTrue(by_id[cid_sub].is_subagent)
+                self.assertEqual(by_id[cid_sub].parent_id, cid_cap)
+                # Server-restart SYSTEM_MESSAGE clears active_subagents cleanly
+                ad._tracks[cid_cap].active_subagents[cid_sub] = time.time()
+                ad._tracks[cid_cap].awaiting_peers.clear()
+                ad._tracks[cid_cap].turn_text_finished = True
+                with (brain / cid_cap / ".system_generated" / "logs" / "transcript.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "type": "SYSTEM_MESSAGE",
+                        "created_at": now_iso,
+                        "content": "The previous session terminated because the server restarted. All your subagents and background tasks have been stopped.",
+                    }) + "\n")
+                ad._last_discover_at = 0.0
+                ad._last_discover_mono = None
+                crews2, _ = ad.poll()
+                by_id2 = {c.id: c for c in crews2}
+                self.assertEqual(by_id2[cid_cap].zone, "ready")
+                self.assertEqual(ad._tracks[cid_cap].active_subagents, {})
+
+    def test_claude_code_unicode_line_sep_system_reminder_and_bad_usage_ints(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "C--Users-Dev-SafeApp"
+            proj.mkdir(parents=True)
+            f = proj / "sess-u2028.jsonl"
+            # \u2028 inside JSON string must NOT split lines when using split("\n"),
+            # <system-reminder> alone must NOT flip ready->working, and malformed tokens must NOT crash!
+            rows = [
+                {"type": "user", "sessionId": "sess-u2028", "cwd": "C:\\Users\\Dev\\SafeApp", "message": {"role": "user", "content": "Hello\u2028World"}},
+                {
+                    "type": "assistant",
+                    "sessionId": "sess-u2028",
+                    "message": {
+                        "role": "assistant",
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": "bad", "cache_read_input_tokens": True, "output_tokens": -5},
+                        "content": [{"type": "text", "text": "Done!"}],
+                    },
+                },
+                {
+                    "type": "user",
+                    "sessionId": "sess-u2028",
+                    "message": {"role": "user", "content": "<system-reminder>internal note</system-reminder>"},
+                },
+            ]
+            f.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows) + "\n", encoding="utf-8")
+            pf = PrivacyFilter(config_path=Path(td) / "privacy.json")
+            pf.set_mode("full")
+            ad = ClaudeCodeAdapter(projects_dir=Path(td), privacy=pf)
+            crews, _ = ad.poll()
+            self.assertEqual(len(crews), 1)
+            self.assertEqual(crews[0].zone, "ready")
+            self.assertEqual(crews[0].context_tokens, 0)
+            self.assertEqual(crews[0].total_output_tokens, 0)
+
+    def test_local_ai_ollama_unbracketed_ipv6_and_webhook_briefing_decay(self) -> None:
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "::"}):
+            host, port = _parse_ollama_host_port(11434)
+            self.assertIn(host, ("::1", "[::1]", "127.0.0.1"))
+            self.assertEqual(port, 11434)
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "::1"}):
+            host2, port2 = _parse_ollama_host_port(11434)
+            self.assertIn(host2, ("::1", "[::1]", "127.0.0.1"))
+            self.assertEqual(port2, 11434)
+
+        with tempfile.TemporaryDirectory() as td:
+            pf = PrivacyFilter(config_path=Path(td) / "privacy.json")
+            pf.set_mode("safe")
+            wh = WebhookAdapter(privacy=pf)
+            t0 = 2000.0
+            wh.ingest_event({
+                "id": "wh-b1",
+                "name": "Agent B",
+                "zone": "briefing",
+                "activity": "thinking",
+                "context_tokens": True,
+                "total_output_tokens": -99,
+            }, now=t0)
+            c1, _ = wh.poll(now=t0 + 0.5)
+            self.assertEqual(c1[0].zone, "briefing")
+            self.assertEqual(c1[0].context_tokens, 0)
+            self.assertEqual(c1[0].total_output_tokens, 0)
+            # After 2.5s, briefing decays cleanly to working!
+            c2, _ = wh.poll(now=t0 + 2.5)
+            self.assertEqual(c2[0].zone, "working")
+
+            demo = DemoAdapter(privacy=pf)
+            demo.trigger_action("huddle", now=t0)
+            self.assertIsNotNone(demo._manual_huddle_stage)
+            demo.reset(now=t0 + 1.0)
+            self.assertIsNone(demo._manual_huddle_stage)
+
+    def test_hooks_reject_pythonw_and_preserve_sibling_matcher_hooks(self) -> None:
+        cc = _load_script_module("examples/claude_code_hook.py", "_test_cc_hook")
+        cur = _load_script_module("examples/cursor_hook.py", "_test_cur_hook")
+        with tempfile.TemporaryDirectory() as td:
+            fake_pyw = Path(td) / "pythonw.exe"
+            fake_pyw.write_bytes(b"MZ" + b"\x00" * 64)
+            self.assertFalse(cc._is_real_python_exe(str(fake_pyw)))
+            self.assertFalse(cur._is_real_python_exe(str(fake_pyw)))
+
+            # Sibling user hook inside the SAME matcher group must survive --uninstall!
+            settings = Path(td) / "settings.json"
+            settings.write_text(json.dumps({
+                "hooks": {
+                    "PreToolUse": [{
+                        "matcher": ".*",
+                        "hooks": [
+                            {"type": "command", "command": "echo keep-me"},
+                            {"type": "command", "command": 'python -S "D:/x/claude_code_hook.py"'},
+                        ],
+                    }]
+                }
+            }), encoding="utf-8")
+            rc = cc.main(["--uninstall", "--settings", str(settings)])
+            self.assertEqual(rc, 0)
+            out_cfg = json.loads(settings.read_text(encoding="utf-8"))
+            cmds = [h["command"] for g in out_cfg["hooks"]["PreToolUse"] for h in g.get("hooks", [])]
+            self.assertEqual(cmds, ["echo keep-me"])
+
+            # Verify _fast_post_json reads full >512B security-header + JSON body response from real IdleCrewsServer!
+            with mock.patch.dict(os.environ, {"IDLECREWS_DATA_DIR": td}):
+                srv = IdleCrewsServer(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="live")
+                srv.start_background()
+                try:
+                    assert srv._httpd is not None
+                    port = int(srv._httpd.server_address[1])
+                    body = json.dumps({"id": "hook-test-1", "name": "Hook", "activity": "coding"}).encode("utf-8")
+                    self.assertTrue(cc._fast_post_json("127.0.0.1", port, "/api/event", body, timeout=1.0))
+                    self.assertTrue(cur._fast_post_json("127.0.0.1", port, "/api/event", body, timeout=1.0))
+                finally:
+                    srv.stop()
+
+
+class BlankFinderAndPackagingRegressionTests(unittest.TestCase):
+    def test_blank_tracker_prevents_cumulative_origin_drift_and_oversized_box(self) -> None:
+        tr = BlankPersistenceTracker()
+        tr._ensure_grid((100, 100, 1100, 900))
+        tr.samples = 5
+        # Small 10px nudge keeps grid
+        tr._ensure_grid((110, 100, 1110, 900))
+        self.assertEqual(tr.samples, 5)
+        # Another 10px nudge (total 20px > 16px from _grid_origin_sig!) MUST reset grid (zero cumulative drift!)
+        tr._ensure_grid((120, 100, 1120, 900))
+        self.assertEqual(tr.samples, 0)
+
+        # Oversized overlay relative to tiny host window must return None cleanly
+        tr._ensure_grid((0, 0, 300, 260))
+        tr.samples = 5
+        self.assertIsNone(tr.pick_persistent_spot(overlay_w=500, overlay_h=400, min_samples=1, force_move=True))
+
+    def test_build_web_demo_refuses_repo_root_deletion(self) -> None:
+        bwd = _load_script_module("scripts/build_web_demo.py", "_test_bwd")
+        with self.assertRaises(ValueError):
+            bwd.build_web_demo(ROOT)
+
+
+if __name__ == "__main__":
+    unittest.main()

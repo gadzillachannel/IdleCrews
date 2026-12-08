@@ -30,6 +30,10 @@ STAGE_FILES = [
 
 
 def build_web_demo(out_dir: Path) -> None:
+    resolved_out = out_dir.resolve()
+    resolved_root = ROOT.resolve()
+    if resolved_out == resolved_root or resolved_out in resolved_root.parents:
+        raise ValueError(f"Refusing to overwrite dangerous output directory: {resolved_out}")
     if out_dir.exists():
         shutil.rmtree(out_dir)
     (out_dir / "stage").mkdir(parents=True, exist_ok=True)
@@ -65,8 +69,9 @@ def build_web_demo(out_dir: Path) -> None:
         raise RuntimeError("Could not locate i18n.js script tag in ui/index.html")
     html = html.replace(marker, shim_tag, 1)
 
-    # Add GitHub Pages social preview meta tags cleanly inside <head>
+    # Add GitHub Pages favicon & social preview meta tags cleanly inside <head>
     meta_tags = (
+        '  <link rel="icon" href="./favicon.ico" />\n'
         '  <meta name="description" content="IdleCrews — Interactive 3D mini-crew companion for AI coding sessions & local GPU workflows (0 AI tokens, free & open-source)." />\n'
         '  <meta property="og:title" content="IdleCrews — Live Interactive 3D Web Demo" />\n'
         '  <meta property="og:description" content="Try IdleCrews live in your browser (0 AI tokens). Free open-source companion for Claude Code, Cursor, Codex, Antigravity, ComfyUI & Ollama." />\n'

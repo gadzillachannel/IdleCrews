@@ -79,8 +79,12 @@ def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str) -> 
     candidates = [
         repo_root / "examples" / script_name,
         bundle_root / "examples" / script_name,
-        Path.cwd() / "examples" / script_name,
+        Path(sys.prefix) / "share" / "idlecrews" / "examples" / script_name,
+        Path(sys.base_prefix) / "share" / "idlecrews" / "examples" / script_name,
     ]
+    user_base = getattr(site, "USER_BASE", None)
+    if user_base:
+        candidates.append(Path(user_base) / "share" / "idlecrews" / "examples" / script_name)
     script_path: Optional[Path] = next((p for p in candidates if p.is_file()), None)
     if script_path is None:
         _safe_print(f"Could not locate examples/{script_name} from {repo_root}", sys.stderr)
@@ -115,10 +119,40 @@ def main(argv=None) -> int:
     parser.add_argument("--uninstall-claude-hook", action="store_true", help="Remove IdleCrews hook from ~/.claude/settings.json")
     parser.add_argument("--install-cursor-hook", action="store_true", help="Install safe fail-open Cursor IDE hook (~/.cursor/hooks.json)")
     parser.add_argument("--uninstall-cursor-hook", action="store_true", help="Remove IdleCrews hook from ~/.cursor/hooks.json")
+    parser.add_argument("--uninstall-cleanup", action="store_true", help="Stop running overlay and remove optional IDE hooks cleanly")
     args = parser.parse_args(argv)
 
     repo_root = get_repo_root()
     bundle_root = get_bundle_root()
+    if args.uninstall_cleanup:
+        import socket
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for p in range(47821, 47830):
+            try:
+                with socket.create_connection(("127.0.0.1", p), timeout=0.12):
+                    pass
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{p}/api/overlay/shutdown",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{p}"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=1.0):
+                    pass
+            except Exception:
+                pass
+        try:
+            from idlecrews.sync_titles import set_antigravity_hook
+            set_antigravity_hook(False)
+        except Exception:
+            pass
+        for script_name in ("claude_code_hook.py", "cursor_hook.py"):
+            try:
+                _run_hook_installer(repo_root, script_name, "--uninstall")
+            except Exception:
+                pass
+        return 0
     if args.install_claude_hook:
         return _run_hook_installer(repo_root, "claude_code_hook.py", "--install")
     if args.uninstall_claude_hook:
@@ -131,7 +165,11 @@ def main(argv=None) -> int:
     if args.debug:
         set_debug_logging(True)
 
-    bind_host = (args.host or "127.0.0.1").strip().strip("[]")
+    if not (0 <= args.port <= 65535):
+        _safe_print(f"Invalid port '{args.port}' (expected 0..65535).", sys.stderr)
+        return 2
+
+    bind_host = (args.host or "").strip().strip("[]") or "127.0.0.1"
     if bind_host.lower() not in _LOOPBACK_HOSTS and not args.allow_lan:
         _safe_print(
             f"Refusing to bind non-loopback host '{bind_host}' without --allow-lan (IdleCrews is local-only by default).",
@@ -143,14 +181,15 @@ def main(argv=None) -> int:
         bundle_root / "ui",
         repo_root / "ui",
         Path(sys.prefix) / "share" / "idlecrews" / "ui",
+        Path(sys.base_prefix) / "share" / "idlecrews" / "ui",
         Path(__file__).resolve().parent / "ui",
     ]
     user_base = getattr(site, "USER_BASE", None)
     if user_base:
-        ui_candidates.insert(3, Path(user_base) / "share" / "idlecrews" / "ui")
+        ui_candidates.insert(4, Path(user_base) / "share" / "idlecrews" / "ui")
     ui_dir = next((p for p in ui_candidates if (p / "index.html").is_file()), ui_candidates[0])
-    if not ui_dir.exists():
-        _safe_print(f"UI directory missing: {ui_dir}", sys.stderr)
+    if not (ui_dir / "index.html").is_file():
+        _safe_print(f"UI directory missing index.html: {ui_dir}", sys.stderr)
         return 1
 
     initial_mode = args.mode or "live"
@@ -192,21 +231,17 @@ def main(argv=None) -> int:
         except Exception:
             pass
 
-    # Try requested port; if IdleCrews is ALREADY running there, open the existing browser URL cleanly!
-    # If another unrelated app holds the port, fall back smoothly to port+1..port+8!
+    # Try requested port first (avoids 600ms Windows SYN timeout on cold boot!).
+    # If bind fails and IdleCrews is already listening there, open the existing browser URL cleanly;
+    # otherwise fall back smoothly to port+1..port+8!
     chosen_port = args.port
     server: Optional[IdleCrewsServer] = None
     last_err: Optional[OSError] = None
-    for offset in range(9):
+    max_offsets = 1 if args.port == 0 else 9
+    for offset in range(max_offsets):
         cand_port = args.port + offset
         if cand_port > 65535:
             break
-        if offset == 0 and _is_idlecrews_running_on(bind_host, cand_port):
-            existing_url = _format_browser_url(bind_host, cand_port)
-            _safe_print(f"IdleCrews is already running at {existing_url}")
-            if not args.no_browser and not is_headless_linux and not is_ssh:
-                _open_browser_safe(existing_url)
-            return 0
         cand_srv = IdleCrewsServer(
             ui_dir=ui_dir,
             host=bind_host,
@@ -219,7 +254,7 @@ def main(argv=None) -> int:
 
         preview_tray = None
 
-        def _start_preview_tray_if_frozen() -> None:
+        def _start_preview_tray_if_frozen(bound_port: int, bound_url: str) -> None:
             nonlocal preview_tray
             if not (is_frozen() and sys.platform == "win32" and args.preview):
                 return
@@ -233,7 +268,7 @@ def main(argv=None) -> int:
                 d.ellipse((20, 20, 44, 44), fill=(56, 189, 248, 255))
 
                 def _open_ui(_icon=None, _item=None):
-                    _open_browser_safe(url)
+                    _open_browser_safe(bound_url)
 
                 def _quit_preview(icon=None, _item=None):
                     try:
@@ -247,27 +282,42 @@ def main(argv=None) -> int:
                     pystray.MenuItem("Open IdleCrews in Browser", _open_ui, default=True),
                     pystray.MenuItem("Exit IdleCrews", _quit_preview),
                 )
-                preview_tray = pystray.Icon("IdleCrewsPreview", img, f"IdleCrews Preview ({chosen_port})", menu)
+                preview_tray = pystray.Icon("IdleCrewsPreview", img, f"IdleCrews Preview ({bound_port})", menu)
+                handlers = getattr(preview_tray, "_message_handlers", None)
+                if isinstance(handlers, dict):
+                    handlers[0x0011] = lambda _w, _l: 1  # WM_QUERYENDSESSION
+                    handlers[0x0016] = lambda w, _l: (_quit_preview(preview_tray) if w else None) or 0  # WM_ENDSESSION
+                    handlers[0x0010] = lambda _w, _l: _quit_preview(preview_tray) or 0  # WM_CLOSE
                 threading.Thread(target=preview_tray.run, name="idlecrews-preview-tray", daemon=True).start()
             except Exception:
                 preview_tray = None
 
         def _on_bound() -> None:
+            nonlocal chosen_port, url
+            try:
+                if cand_srv._httpd is not None:
+                    chosen_port = int(cand_srv._httpd.server_address[1])
+            except Exception:
+                pass
+            url = _format_browser_url(bind_host, chosen_port)
             _safe_print(f"IdleCrews running at {url} (mode={cand_srv.engine.mode}, 0 AI tokens)")
             _safe_print("Press Ctrl+C to stop.")
-            _start_preview_tray_if_frozen()
+            _start_preview_tray_if_frozen(chosen_port, url)
             if not args.no_browser and not is_headless_linux and not is_ssh:
-                t = threading.Timer(0.3, lambda: _open_browser_safe(url))
+                t = threading.Timer(0.3, lambda u=url: _open_browser_safe(u))
                 t.daemon = True
                 t.start()
 
-        def _handle_sigterm(_signum, _frame) -> None:
+        def _shutdown_async() -> None:
             if preview_tray is not None:
                 try:
                     preview_tray.stop()
                 except Exception:
                     pass
-            threading.Thread(target=cand_srv.stop, daemon=True).start()
+            cand_srv.stop()
+
+        def _handle_sigterm(_signum, _frame) -> None:
+            threading.Thread(target=_shutdown_async, daemon=True).start()
 
         if hasattr(signal, "SIGTERM"):
             try:
@@ -281,7 +331,7 @@ def main(argv=None) -> int:
             return 0
         except OSError as exc:
             last_err = exc
-            if offset == 0 and _is_idlecrews_running_on(bind_host, cand_port):
+            if cand_port > 0 and _is_idlecrews_running_on(bind_host, cand_port):
                 existing_url = _format_browser_url(bind_host, cand_port)
                 _safe_print(f"IdleCrews is already running at {existing_url}")
                 if not args.no_browser and not is_headless_linux and not is_ssh:

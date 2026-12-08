@@ -194,6 +194,7 @@ class DemoAdapter(AgentAdapter):
         return f"demo-p-{self._pulse_seq}"
 
     def _clear_all_huddles(self) -> None:
+        self._manual_huddle_stage = None
         for c in self._crews.values():
             c.consulting_peer_id = None
             c.answering_peer_id = None
@@ -260,7 +261,7 @@ class DemoAdapter(AgentAdapter):
             vid.progress_pct = 0.60
             vid.detail = "Running ComfyUI GPU"
         elif action == "reset":
-            self.reset()
+            self.reset(now=now)
         elif action == "spawn_subagent":
             # Prioritize unused roles first so Demo NEVER spawns a duplicate 'Artist' next to existing demo-sub-artist!
             roles = ["research", "clone", "browser", "artist"]
@@ -317,14 +318,16 @@ class DemoAdapter(AgentAdapter):
         elif action in ("coding", "terminal", "web", "reading", "visual_qa", "planning", "thinking", "generating"):
             c = self._crews["demo-ui"]
             c.consulting_peer_id = None
+            c.answering_peer_id = None
             c.activity = action  # type: ignore[assignment]
             c.zone = "working"
             c.detail = "Web: live docs" if action == "web" else f"Running {action}"
             c.progress_pct = 0.65 if action == "planning" else None
+            c.progress_done, c.progress_total = (2, 3) if action == "planning" else (0, 0)
 
     def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
         now = now if now is not None else time.time()
-        elapsed = now - self._start
+        elapsed = max(0.0, now - self._start)
         beat = int(elapsed // 5.0)
         pulses: List[CommPulse] = list(self._manual_pulses)
         self._manual_pulses.clear()
@@ -333,7 +336,12 @@ class DemoAdapter(AgentAdapter):
             aid, bid, trigger_at = self._manual_huddle_stage
             if now >= trigger_at:
                 self._manual_huddle_stage = None
-                if aid in self._crews and bid in self._crews:
+                if (
+                    aid in self._crews
+                    and bid in self._crews
+                    and self._crews[aid].zone == "working"
+                    and self._crews[aid].consulting_peer_id == bid
+                ):
                     self._crews[bid].answering_peer_id = aid
                     self._crews[bid].activity = "communicating"
                     self._crews[bid].detail = "Huddling with peer"
@@ -393,6 +401,7 @@ class DemoAdapter(AgentAdapter):
                 chan.consulting_peer_id = None
                 res.answering_peer_id = None
                 chan.activity, chan.progress_pct, chan.detail = "planning", 0.75, "Updating plan (3/4)"
+                chan.progress_done, chan.progress_total = 3, 4
                 res.activity, res.detail = "local_ai", "Whisper transcribe"
                 if sub_b:
                     sub_b.activity, sub_b.detail = "reading", "Handing web info"
@@ -404,13 +413,15 @@ class DemoAdapter(AgentAdapter):
                 # 3) Personal Notes gets a brief user briefing at HUB!
                 vid.zone, vid.activity, vid.progress_pct, vid.detail = "ready", "idle", 1.0, "Ready at hub"
                 res.activity, res.detail = "reading", "Reviewing Whisper"
-                life.zone, life.activity, life.detail = "briefing", "thinking", "Getting briefing"
+                life.zone, life.activity, life.detail, life.last_user_input_at = "briefing", "thinking", "Getting briefing", now
 
             elif phase == 5:
                 # 1) Web Analytics finishes plan -> joins ML Pipeline chilling in Lounge!
                 # 2) Docs & Notes heads out to Docs island to work!
                 # 3) Frontend UI walks to WEB Rim Station to look up API docs!
+                self._clear_all_huddles()
                 chan.zone, chan.activity, chan.progress_pct, chan.detail = "ready", "idle", 1.0, "Ready at hub"
+                chan.progress_done, chan.progress_total = 4, 4
                 life.zone, life.activity, life.detail = "working", "reading", "Organizing notes"
                 ui.activity, ui.detail = "web", "Web: Canvas 2D API"
 
@@ -430,6 +441,8 @@ class DemoAdapter(AgentAdapter):
 
         out: List[CrewMember] = []
         for c in self._crews.values():
+            if c.zone == "briefing" and (now - c.last_user_input_at) >= 2.2:
+                c.zone = "working"
             if c.zone != "ready":
                 c.updated_at = now
             copy = CrewMember(**c.to_dict())

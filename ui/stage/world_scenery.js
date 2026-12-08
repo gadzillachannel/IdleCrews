@@ -43,15 +43,15 @@
       const lp = this.project(lx, 0.05, lz);
       const fs = clamp(Math.min(this.width || 640, this.height || 480) / 480, 0.96, 1.65);
       ctx.font = `700 ${(7.8 * fs).toFixed(1)}px ${UI_FONT}`;
-      const tw = ctx.measureText(meta.label).width + 10 * fs;
+      const tw = Math.min(Math.max(44, this.width - 16), ctx.measureText(meta.label).width + 10 * fs);
       const th = (/[\u0E00-\u0E7F]/.test(meta.label) ? 14.5 : 12.8) * fs;
-      const clampedLx = clamp(lp.sx, tw * 0.5 + 8, this.width - tw * 0.5 - 8);
+      const clampedLx = clamp(lp.sx, tw * 0.5 + 8, Math.max(tw * 0.5 + 8, this.width - tw * 0.5 - 8));
       ctx.fillStyle = this.isDark ? "rgba(15,23,42,0.88)" : "rgba(255,255,255,0.95)";
       ctx.strokeStyle = `rgba(${meta.rgb},${isF ? 0.85 : 0.48})`;
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.roundRect(clampedLx - tw / 2, lp.sy - th * 0.5, tw, th, 4 * fs); ctx.fill(); ctx.stroke();
       ctx.fillStyle = this.isDark ? meta.color : (meta.lightColor || meta.color); ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(meta.label, clampedLx, lp.sy + 0.5);
+      ctx.fillText(meta.label, clampedLx, lp.sy + 0.5, Math.max(20, tw - 8 * fs));
       ctx.restore();
     },
 
@@ -76,7 +76,14 @@
         if (members.length === 1) {
           const a = members[0]._angle;
           const cx = Math.cos(a) * this.workRingR, cz = Math.sin(a) * this.workRingR;
-          const r = 0.78, segs = 22;
+          let minAngGap = Math.PI * 0.5;
+          for (const oc of this.crews) {
+            if (oc.is_subagent || oc.id === members[0].id || typeof oc._angle !== "number" || this._isLounging(oc)) continue;
+            minAngGap = Math.min(minAngGap, Math.abs(Math.atan2(Math.sin(oc._angle - a), Math.cos(oc._angle - a))));
+          }
+          const chordSpacing = 2 * this.workRingR * Math.sin(Math.min(Math.PI * 0.5, minAngGap * 0.5));
+          const r = clamp(chordSpacing * 0.44, 0.44, 0.78);
+          const segs = 22;
           const topPts = [], botPts = [];
           for (let i = 0; i <= segs; i++) {
             const t = (i / segs) * Math.PI * 2;
@@ -1228,9 +1235,11 @@
         draw: () => {
           const rr = 0.44 * pBase.scale * (0.72 + 0.28 * rev);
           ctx.save(); ctx.globalAlpha = rev;
-          const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * 1.2);
-          g.addColorStop(0, `rgba(56,189,248,${0.18 + active * 0.25})`); g.addColorStop(1, "rgba(56,189,248,0)");
-          ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.2, rr * 1.2 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          if (!this.transparentBg) {
+            const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * 1.2);
+            g.addColorStop(0, `rgba(56,189,248,${0.18 + active * 0.25})`); g.addColorStop(1, "rgba(56,189,248,0)");
+            ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.2, rr * 1.2 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          }
           ctx.strokeStyle = `rgba(56,189,248,${0.42 + active * 0.48})`; ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
           ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 0.9, rr * 0.9 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
           const pw = 0.23 * pBase.scale * (0.75 + 0.25 * rev);
@@ -1336,11 +1345,13 @@
         draw: () => {
           const rr = 0.48 * pBase.scale * (0.72 + 0.28 * rev);
           ctx.save(); ctx.globalAlpha = rev;
-          const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * (1.2 + 0.35 * active));
-          g.addColorStop(0, `rgba(74,222,128,${(0.18 + active * 0.34).toFixed(2)})`);
-          g.addColorStop(1, "rgba(74,222,128,0)");
-          ctx.fillStyle = g;
-          ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.45, rr * 1.45 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          if (!this.transparentBg) {
+            const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * (1.2 + 0.35 * active));
+            g.addColorStop(0, `rgba(74,222,128,${(0.18 + active * 0.34).toFixed(2)})`);
+            g.addColorStop(1, "rgba(74,222,128,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.45, rr * 1.45 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          }
           ctx.strokeStyle = `rgba(74,222,128,${(0.42 + active * 0.52).toFixed(2)})`;
           ctx.lineWidth = 1.2 + 0.6 * active; ctx.setLineDash([4, 3]);
           ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 0.94, rr * 0.94 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.stroke();
@@ -1485,11 +1496,13 @@
         draw: () => {
           const rr = 0.44 * pBase.scale * (0.72 + 0.28 * rev);
           ctx.save(); ctx.globalAlpha = rev;
-          const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * (1.15 + 0.35 * active));
-          g.addColorStop(0, `rgba(6,182,212,${(0.16 + active * 0.32).toFixed(2)})`);
-          g.addColorStop(1, "rgba(6,182,212,0)");
-          ctx.fillStyle = g;
-          ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.4, rr * 1.4 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          if (!this.transparentBg) {
+            const g = ctx.createRadialGradient(pBase.sx, pBase.sy, rr * 0.1, pBase.sx, pBase.sy, rr * (1.15 + 0.35 * active));
+            g.addColorStop(0, `rgba(6,182,212,${(0.16 + active * 0.32).toFixed(2)})`);
+            g.addColorStop(1, "rgba(6,182,212,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 1.4, rr * 1.4 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.fill();
+          }
           ctx.strokeStyle = `rgba(6,182,212,${(0.40 + active * 0.54).toFixed(2)})`;
           ctx.lineWidth = 1.15 + 0.5 * active; ctx.setLineDash([3, 3]);
           ctx.beginPath(); ctx.ellipse(pBase.sx, pBase.sy, rr * 0.9, rr * 0.9 * Math.sin(this.camPitch), 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);

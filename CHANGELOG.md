@@ -2,6 +2,23 @@
 
 All notable changes to **IdleCrews** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Zero-Config Real-Time Antigravity Metadata:** `AntigravityAdapter` now reads `<app_root>/annotations/<cid>.pbtxt` and `<app_root>/conversation_summaries.db` (read-only SQLite with WAL-aware stat caching and `immutable=1` fallback) directly on every poll for instant live session titles, workspace URIs, project IDs, and cold-started subagent parent links — even without `sync_titles.py` hooks.
+- **Standalone `--uninstall-cleanup` CLI & Inno Setup Hooks:** `IdleCrews.exe --uninstall-cleanup` gracefully shuts down running instances and removes optional IDE hooks with zero external Python required; integrated directly into `packaging/IdleCrews.iss`.
+
+### Security & Hardening
+- **HTTP/1.1 Keep-Alive Smuggling & Malformed Body Guards (`server.py`):** Close keep-alive connections cleanly on early `POST` rejections (CSRF/413/415/400), reject `Transfer-Encoding` (`501`), duplicate/invalid `Content-Length` (`400`), incomplete reads (`400`), and `--allow-lan` unspecified wildcard targets (`0.0.0.0`/`::`); serve explicit MIME types on Windows so `.js` never fails under `X-Content-Type-Options: nosniff`.
+- **Privacy Filter Hardening (`privacy.py`):** Eliminated quadratic ReDoS in `EMAIL_RE` / `HOST_PORT_RE`, closed Safe-mode passthrough bypasses, added CamelCase/plural sensitive-keyword normalization, enforced sensitive-project checks on subagents, added payment card / Thai national ID / `s3|gs|ssh|ws|wss` redaction, and upgraded `_thai_safe_trim()` for emoji ZWJ/flag clusters and Thai tone+Sara Aa.
+- **Local AI Probe Hardening (`local_ai.py`):** Disabled HTTP redirects (`_NoRedirectHandler`), closed `HTTPError` bodies, enforced hard monotonic read deadlines, fixed Win32 IPv6 listening port scanning, and handled unbracketed `OLLAMA_HOST=::`/`::1`.
+
+### Fixed
+- **Antigravity Adapter & Hooks (`antigravity.py`, `sync_titles.py`):** Fixed 156+ char `GENERIC` metadata header stripping, `step_index`-based out-of-order `GENERIC` matching, multi-send & cross-tick reply rollback, server-restart notice stale-subagent clearing, transient error cache poisoning, frozen EXE hook bundling/auto-launch, and fail-open `set_antigravity_hook()` commands.
+- **Claude Code / Codex / Webhook / Cursor Hooks:** Preserved Unicode line separators (`\u2028`/`\u2029`), ignored `<system-reminder>` XML blocks in turn tracking, guarded malformed non-int token fields, separated captain/subagent caps, fixed `pythonw.exe` hook wrapper rejection, raised hook stdin limit to 4 MB, and preserved unrelated hooks inside shared matcher groups.
+- **Windows Overlay, Blank Finder & Launchers:** Restored minimized windows before `SetWindowRgn`, installed `WM_QUERYENDSESSION`/`WM_ENDSESSION`/`WM_CLOSE` tray handlers (prevents Restart Manager / Inno Setup veto), fixed mixed-DPI startup bind ordering, flushed deferred `_style_dirty` after motion transitions, aligned Smart Dodge edge-tuck bounds, added `AttachThreadInput` foreground focus + DisplayPort wake & Lock Screen unlock resilience, fixed `BlankPersistenceTracker` origin drift & oversized box guards, and hardened `.bat`/`.command`/`.sh` launchers.
+- **3D Stage, UI & Static Web Demo:** Handled `needs_consent` and tokenless consent cleanly in `index.html`, fixed consent modal dodge pause & Escape layer stacking, stabilized `demo_static_shim.js` Lounge timestamps & nested telemetry schema, clamped long name/project pills & de-overlapped near top edge, dynamically sized single project islands & sorted captains by project, and disabled rim/huddle radial glows under Win32 chroma-key.
+
 ## [1.0.2] - 2026-12-08
 
 ### Fixed

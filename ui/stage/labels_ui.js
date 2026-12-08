@@ -33,10 +33,11 @@
       const bubbleItems = [];
 
       // Pass 1: Build LOCKED Name Pills for EVERY crew (keep pillBox stable even when hover card hides the pill!)
+      const maxPillW = Math.max(72, this.width - 12);
       for (const q of this._labelQueue) {
         const { c, v, pal, info, hp, hr, ly, isF, isReady, isLounging, idleMood, hT, t } = q;
         const actTextCol = this.isDark ? info.color : (info.lightColor || info.color);
-        let kind = "none", bw = 0, bh = 0, txt = "", pctStr = "", nameW = 0, col = info.color, textCol = actTextCol;
+        let kind = "none", bw = 0, bh = 0, txt = "", pctStr = "", nameW = 0, stepW = 0, col = info.color, textCol = actTextCol;
         if (!c.is_subagent && isReady && isLounging) {
           kind = "lounge";
           const restIco = idleMood === "snooze" ? "💤" : "☕";
@@ -44,7 +45,7 @@
           col = this.isDark ? "#64748b" : "#94a3b8";
           textCol = col;
           ctx.font = `600 ${(8.4 * fs).toFixed(1)}px ${UI_FONT}`;
-          bw = Math.max(54 * fs, ctx.measureText(txt).width + 14 * fs);
+          bw = Math.min(maxPillW, Math.max(54 * fs, ctx.measureText(txt).width + 14 * fs));
           bh = (TALL_SCRIPT_RE.test(txt) ? 20 : 17.5) * fs;
         } else if (!c.is_subagent && (isF || isReady)) {
           kind = "focus_or_ready";
@@ -52,7 +53,20 @@
           col = isReady ? "#34d399" : info.color;
           textCol = isReady ? (this.isDark ? "#34d399" : "#047857") : actTextCol;
           ctx.font = `600 ${(9.4 * fs).toFixed(1)}px ${UI_FONT}`;
-          bw = Math.max(68 * fs, ctx.measureText(txt).width + 20 * fs);
+          let minProgW = 68 * fs;
+          if (!isReady) {
+            const hasRealPctF = c.progress_pct !== null && c.progress_pct !== undefined && c.progress_pct > 0.001;
+            if (!hasRealPctF) {
+              const elSecF = c.turn_started_at ? Math.max(0, Math.floor(Date.now() / 1000 - c.turn_started_at)) : 0;
+              const elTxtF = fmtElapsed(elSecF);
+              const stepLabelF = c.turn_steps > 0 ? `s${c.turn_steps}·${elTxtF}` : elTxtF;
+              ctx.font = `600 ${(7.2 * fs).toFixed(1)}px ui-monospace, monospace`;
+              stepW = ctx.measureText(stepLabelF).width;
+              minProgW = Math.max(minProgW, stepW + 34 * fs);
+              ctx.font = `600 ${(9.4 * fs).toFixed(1)}px ${UI_FONT}`;
+            }
+          }
+          bw = Math.min(maxPillW, Math.max(minProgW, ctx.measureText(txt).width + 20 * fs));
           const tall = TALL_SCRIPT_RE.test(txt) ? 3.2 : 0;
           bh = ((isReady ? 18.5 : 27.5) + tall) * fs;
         } else if (!c.is_subagent) {
@@ -63,19 +77,20 @@
           nameW = ctx.measureText(c.name).width;
           ctx.font = `700 ${(7.8 * fs).toFixed(1)}px ui-monospace, monospace`;
           const pctW = pctStr ? ctx.measureText(pctStr).width : 0;
-          bw = Math.max(50 * fs, nameW + pctW + 18 * fs);
+          bw = Math.min(maxPillW, Math.max(50 * fs, nameW + pctW + 18 * fs));
+          nameW = Math.min(nameW, Math.max(20, bw - pctW - 18 * fs));
           bh = (TALL_SCRIPT_RE.test(c.name) ? 21 : 18.5) * fs;
         } else {
           kind = "sub_slim";
           ctx.font = `600 ${(8.0 * fs).toFixed(1)}px ${UI_FONT}`;
           nameW = ctx.measureText(c.name).width;
-          bw = Math.max(36 * fs, nameW + 12 * fs);
+          bw = Math.min(maxPillW, Math.max(36 * fs, nameW + 12 * fs));
           bh = (TALL_SCRIPT_RE.test(c.name) ? 18.5 : 15.5) * fs;
         }
-        const cx = clamp(hp.sx, bw * 0.5 + 6, this.width - bw * 0.5 - 6);
-        const cy = clamp(ly - bh * 0.5, bh * 0.5 + 6, this.height - bh * 0.5 - 6);
+        const cx = clamp(hp.sx, bw * 0.5 + 6, Math.max(bw * 0.5 + 6, this.width - bw * 0.5 - 6));
+        const cy = clamp(ly - bh * 0.5, bh * 0.5 + 6, Math.max(bh * 0.5 + 6, this.height - bh * 0.5 - 6));
         const prio = (isReady && !isLounging) ? 0 : isF ? 1 : (kind === "lounge" ? 3 : c.is_subagent ? 4 : 2);
-        nameItems.push({ ...q, kind, bw, bh, txt, pctStr, nameW, col, textCol, cx, cy, origY: cy, prio });
+        nameItems.push({ ...q, kind, bw, bh, txt, pctStr, nameW, stepW, col, textCol, cx, cy, origY: cy, prio });
       }
 
       // Place ALL locked Name Pills first so names stay glued directly above each bean's head!
@@ -84,7 +99,9 @@
       const placedNameById = new Map();
       for (const it of nameItems) {
         let tries = 0;
-        while (tries < 5) {
+        const minTopY = it.bh * 0.5 + 6;
+        const maxBotY = Math.max(minTopY, this.height - it.bh * 0.5 - 6);
+        while (tries < 6) {
           let hit = null;
           for (const p of placedNames) {
             if (Math.abs(it.cx - p.cx) < (it.bw + p.bw) * 0.5 + 3.5 * fs && Math.abs(it.cy - p.cy) < (it.bh + p.bh) * 0.5 + 2.5 * fs) {
@@ -93,7 +110,24 @@
             }
           }
           if (!hit) break;
-          it.cy = Math.max(it.bh * 0.5 + 6, hit.cy - (it.bh + hit.bh) * 0.5 - 3 * fs);
+          const upY = hit.cy - (it.bh + hit.bh) * 0.5 - 3 * fs;
+          if (upY >= minTopY) {
+            it.cy = upY;
+          } else {
+            // Near top edge: try gentle horizontal nudge before falling back downward so pills never stack!
+            const dir = it.cx >= hit.cx ? 1 : -1;
+            const minX = it.bw * 0.5 + 6;
+            const maxX = Math.max(minX, this.width - it.bw * 0.5 - 6);
+            const wantX = clamp(hit.cx + dir * ((it.bw + hit.bw) * 0.5 + 4 * fs), minX, maxX);
+            const altX = clamp(hit.cx - dir * ((it.bw + hit.bw) * 0.5 + 4 * fs), minX, maxX);
+            if (Math.abs(wantX - it.cx) > 6 && Math.abs(wantX - hit.cx) >= (it.bw + hit.bw) * 0.45) {
+              it.cx = wantX;
+            } else if (Math.abs(altX - it.cx) > 6 && Math.abs(altX - hit.cx) >= (it.bw + hit.bw) * 0.45) {
+              it.cx = altX;
+            } else {
+              it.cy = Math.min(maxBotY, hit.cy + (it.bh + hit.bh) * 0.5 + 3 * fs);
+            }
+          }
           tries++;
         }
         placedNames.push(it);
@@ -189,7 +223,7 @@
       placedNames.reverse();
       for (const it of placedNames) {
         if (it.hideNamePill) continue;
-        const { c, info, hp, hr, isF, isReady, kind, bw, bh, txt, pctStr, nameW, col, textCol, cx, cy, origY } = it;
+        const { c, info, hp, hr, isF, isReady, kind, bw, bh, txt, pctStr, nameW, stepW, col, textCol, cx, cy, origY } = it;
         const ci = safeModIdx(c.color_index, PALETTES.length);
         ctx.save();
         if (origY - cy > 10 * fs) {
@@ -219,11 +253,12 @@
           const rowY = isReady ? cy : (cy - bh / 2 + 9.4 * fs + tallOff);
           ctx.fillStyle = col; ctx.beginPath(); ctx.arc(cx - bw / 2 + 6.5 * fs, rowY, 2.5 * fs, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = this.isDark ? "#f8fafc" : "#0f172a"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-          ctx.fillText(txt, cx - bw / 2 + 12 * fs, rowY + 0.2 * fs);
+          ctx.fillText(txt, cx - bw / 2 + 12 * fs, rowY + 0.2 * fs, Math.max(20, bw - 18 * fs));
           if (!isReady) {
-            const bx = cx - bw / 2 + 6.5 * fs, by = cy - bh / 2 + 19.2 * fs + tallOff, barW = bw - 36 * fs, barH = 4 * fs;
+            const rightReserve = hasRealPct ? 36 * fs : Math.max(36 * fs, (stepW || 0) + 16 * fs);
+            const bx = cx - bw / 2 + 6.5 * fs, by = cy - bh / 2 + 19.2 * fs + tallOff, barW = Math.max(12, bw - rightReserve), barH = 4 * fs;
             ctx.fillStyle = this.isDark ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.22)";
-            ctx.beginPath(); ctx.roundRect(bx, by, Math.max(12, barW), barH, 2 * fs); ctx.fill();
+            ctx.beginPath(); ctx.roundRect(bx, by, barW, barH, 2 * fs); ctx.fill();
             if (hasRealPct) {
               ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(bx, by, Math.max(3, barW * c.progress_pct), barH, 2 * fs); ctx.fill();
               ctx.fillStyle = textCol;
@@ -247,7 +282,7 @@
           ctx.shadowColor = "transparent";
           ctx.fillStyle = this.isDark ? ((it.hT || 0) > 0.15 ? "#e2e8f0" : "#94a3b8") : "#475569";
           ctx.font = `600 ${(8.4 * fs).toFixed(1)}px ${UI_FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillText(txt, cx, cy + 0.5 * fs);
+          ctx.fillText(txt, cx, cy + 0.5 * fs, Math.max(20, bw - 10 * fs));
         } else if (kind === "slim") {
           ctx.globalAlpha = this.transparentBg ? 1.0 : 0.94;
           ctx.fillStyle = this.isDark ? (this.transparentBg ? "#0f172a" : "rgba(15,23,42,0.88)") : "#ffffff";
@@ -257,7 +292,7 @@
           ctx.fillStyle = info.color; ctx.beginPath(); ctx.arc(cx - bw / 2 + 6.5 * fs, cy, 2.4 * fs, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = this.isDark ? "#e2e8f0" : "#0f172a";
           ctx.font = `600 ${(8.8 * fs).toFixed(1)}px ${UI_FONT}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-          ctx.fillText(c.name, cx - bw / 2 + 12 * fs, cy + 0.5 * fs);
+          ctx.fillText(c.name, cx - bw / 2 + 12 * fs, cy + 0.5 * fs, Math.max(20, nameW));
           if (pctStr) {
             ctx.fillStyle = textCol;
             ctx.font = `700 ${(7.8 * fs).toFixed(1)}px ui-monospace, monospace`;
@@ -271,7 +306,7 @@
           ctx.shadowColor = "transparent";
           ctx.fillStyle = this.isDark ? "#cbd5e1" : "#334155";
           ctx.font = `600 ${(8.0 * fs).toFixed(1)}px ${UI_FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillText(c.name, cx, cy + 0.4 * fs);
+          ctx.fillText(c.name, cx, cy + 0.4 * fs, Math.max(20, bw - 8 * fs));
         }
         ctx.restore();
       }

@@ -3,16 +3,17 @@
 set -e
 
 # Resolve symlinks so symlinking into ~/.local/bin still locates the IdleCrews folder
+CDPATH=''
 SOURCE="$0"
 while [ -L "$SOURCE" ]; do
-  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  DIR="$(CDPATH='' cd -P "$(dirname "$SOURCE")" && pwd)"
   SOURCE="$(readlink "$SOURCE")"
   case "$SOURCE" in
     /*) ;;
     *) SOURCE="$DIR/$SOURCE" ;;
   esac
 done
-APP_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+APP_DIR="$(CDPATH='' cd -P "$(dirname "$SOURCE")" && pwd)"
 cd "$APP_DIR" || exit 1
 
 export PYTHONUTF8=1

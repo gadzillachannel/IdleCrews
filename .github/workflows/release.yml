@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -25,11 +25,27 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Read package version
+      - name: Read & verify package version sync
         id: read_ver
         run: |
-          $ver = python -c "import sys; sys.path.insert(0, 'src'); import idlecrews; print(idlecrews.__version__)"
+          $ver = @'
+          import pathlib, re, sys
+          sys.path.insert(0, "src")
+          import idlecrews
+          v = idlecrews.__version__
+          pj = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pj)
+          assert m and m.group(1) == v, f"pyproject.toml {m.group(1) if m else None} != __version__ {v}"
+          vi = pathlib.Path("packaging/version_info.txt").read_text(encoding="utf-8")
+          assert f"ProductVersion', '{v}'" in vi, f"version_info.txt out of sync with {v}"
+          print(v)
+          '@ | python -
           if ($LASTEXITCODE -ne 0 -or -not $ver) { exit 1 }
+          $ver = "$ver".Trim()
+          if ($env:GITHUB_REF -like "refs/tags/v*" -and ("v$ver" -ne $env:GITHUB_REF_NAME)) {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match package version v$ver!"
+            exit 1
+          }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Install Windows packaging dependencies
@@ -48,7 +64,7 @@ jobs:
         run: python scripts/build_release_zip.py --out "dist/IdleCrews-v${{ steps.read_ver.outputs.version }}-source.zip" --verify
 
       - name: Build standalone Windows EXE, Portable ZIP & Inno Setup Installer
-        run: python scripts/build_windows_exe.py
+        run: python scripts/build_windows_exe.py --require-installer
 
       - name: Smoke-test frozen IdleCrews.exe (headless server + HTTP check)
         run: |
@@ -86,10 +102,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: idlecrews-release-artifacts
+          if-no-files-found: error
           path: |
-            dist/IdleCrews-v*-source.zip
-            dist/IdleCrews-v*-windows-portable.zip
-            dist/IdleCrews-v*-windows-setup.exe
+            dist/IdleCrews-v${{ steps.read_ver.outputs.version }}-source.zip
+            dist/IdleCrews-v${{ steps.read_ver.outputs.version }}-windows-portable.zip
+            dist/IdleCrews-v${{ steps.read_ver.outputs.version }}-windows-setup.exe
             dist/SHA256SUMS.txt
 
   # Optional free Open-Source Code Signing via SignPath Foundation.
@@ -124,23 +141,48 @@ jobs:
   publish-github-release:
     needs: [build-artifacts, sign-with-signpath]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-artifacts.result == 'success' && (needs.sign-with-signpath.result == 'success' || needs.sign-with-signpath.result == 'skipped') }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - name: Download release artifacts (signed when SignPath enabled, else unsigned)
+      - name: Download base release artifacts (preserves source ZIP)
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.sign-with-signpath.result == 'success' && 'idlecrews-signed-artifacts' || 'idlecrews-release-artifacts' }}
+          name: idlecrews-release-artifacts
           path: release_files
 
-      - name: Recompute SHA256SUMS.txt for published binaries
+      - name: Overlay signed Windows binaries when SignPath succeeded
+        if: ${{ needs.sign-with-signpath.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: idlecrews-signed-artifacts
+          path: release_files
+
+      - name: Verify expected release assets & recompute SHA256SUMS.txt
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
         run: |
+          set -euo pipefail
           cd release_files
           rm -f SHA256SUMS.txt
-          sha256sum *.zip *.exe 2>/dev/null > SHA256SUMS.txt || true
+          expected=(
+            "IdleCrews-v${REL_VER}-source.zip"
+            "IdleCrews-v${REL_VER}-windows-portable.zip"
+            "IdleCrews-v${REL_VER}-windows-setup.exe"
+          )
+          for f in "${expected[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "ERROR: Missing expected release asset: $f" >&2
+              ls -la
+              exit 1
+            fi
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: release_files/*

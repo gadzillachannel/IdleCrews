@@ -15,8 +15,9 @@ import re
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from idlecrews.paths import get_config_dir
 
@@ -27,7 +28,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Private",
         re.compile(
-            r"(password|passwd|\bsecret\b|api[_\s-]?key|(?:api|auth|access|refresh|csrf|bearer|secret|session|discord)[_\s-]?token\b|\bbearer\b|credential|\botp\b|\bpin\b|private[_\s-]?key|\.env\b|\bid_rsa\b|seed\s?phrase|\bwallet\b|"
+            r"(passwords?|passwd|\bsecrets?\b|api[_\s-]?keys?|(?:api|auth|access|refresh|csrf|bearer|secret|session|discord)[_\s-]?tokens?\b|\bbearer\b|credentials?|\botp\b|\bpin\b|private[_\s-]?keys?|\.env\b|\bid_rsa\b|seed\s?phrase|\bwallets?\b|"
             r"รหัสผ่าน|บัตรประชาชน|เลขบัญชี|พาสเวิร์ด|ส่วนตัว|ความลับ|"
             r"パスワード|秘密鍵|暗証番号|個人情報|"
             r"密码|密钥|私密|身份证|银行卡号|"
@@ -38,7 +39,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Finance",
         re.compile(
-            r"(\bsalary\b|\bbank\b|\btax\b|\bdebt\b|\bloan\b|\bcredit\s?card\b|\bmortgage\b|\bpayroll\b|\binvoice\b|\bstock\b|\bdca\b|\bcrypto\b|\bportfolio\b|"
+            r"(\bfinances?\b|\bfinancial\b|\bsalary\b|\bsalaries\b|\bbanks?\b|\btax(?:es|ation)?\b|\bdebts?\b|\bloans?\b|\bcredit\s?cards?\b|\bmortgages?\b|\bpayroll\b|\binvoices?\b|\bstocks?\b|\bdca\b|\bcrypto\b|\bportfolios?\b|"
             r"เงินเดือน|ภาษี|ธนาคาร|หนี้สิน|กู้เงิน|สินเชื่อ|บัตรเครดิต|ประกันสังคม|สรรพากร|ลงทุน|หุ้น|พอร์ต|รายรับ|รายจ่าย|ค่าใช้จ่าย|"
             r"給与|給料|銀行|税金|確定申告|ローン|クレカ|投資|株式|"
             r"工资|薪资|银行|税务|贷款|信用卡|账单|股票|理财|投资|"
@@ -49,7 +50,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Health",
         re.compile(
-            r"(\bhospital\b|\bdoctor\b|\bmedical\b|\bmedical\s+diagnos|\bsymptom|\btherapy\b|\bdepress|\banxiety\b|\bmedication\b|"
+            r"(\bhospitals?\b|\bdoctors?\b|\bmedical\b|\bmedical\s+diagnos|\bsymptoms?|\btherapy\b|\bdepress|\banxiety\b|\bmedications?\b|"
             r"โรงพยาบาล|หาหมอ|คุณหมอ|แพทย์|ป่วย|อาการป่วย|กินยา|ทานยา|จ่ายยา|สุขภาพจิต|ซึมเศร้า|เครียดมาก|"
             r"病院|医者|診療|診断|通院|処方|うつ|メンタル|"
             r"医院|看病|医生|体检|抑郁|焦虑|处方药|"
@@ -60,7 +61,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Personal",
         re.compile(
-            r"(relationship|girlfriend|boyfriend|breakup|family\s?issue|icloud|"
+            r"(relationships?|girlfriends?|boyfriends?|breakups?|family\s?issues?|icloud|"
             r"แฟน|ความรัก|เลิกกัน|ครอบครัว|ชีวิตส่วนตัว|ระบาย|ท้อ|เหนื่อยใจ|"
             r"恋人|彼氏|彼女|別れ|家族問題|プライベート|"
             r"恋爱|分手|家庭矛盾|私人日记|情感|"
@@ -70,13 +71,16 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 URL_RE = re.compile(
-    r"(?:https?|postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp|ftp|sftp)://\S+|www\.\S+",
+    r"(?:https?|wss?|s3|gs|ssh|postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp|ftp|sftp)://\S+|www\.\S+",
     re.IGNORECASE,
 )
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b")
-HOST_PORT_RE = re.compile(r"\b(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}):\d{2,5}\b", re.IGNORECASE)
+HOST_PORT_RE = re.compile(r"(?<![A-Za-z0-9.-])(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}):\d{2,5}\b", re.IGNORECASE)
+CARD_RE = re.compile(r"\b(?:\d{4}[\s-]){3}\d{4}\b")
+THAI_ID_RE = re.compile(r"\b\d-\d{4}-\d{5}-\d{2}-\d\b")
 PHONE_RE = re.compile(r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\d{2,3}[\s.-])\d{3,4}[\s.-]\d{3,4}\b")
 LONG_NUM_RE = re.compile(r"\b\d{6,}\b")
 # Cross-platform filesystem path redactor:
@@ -114,10 +118,10 @@ _SAFE_DETAIL_PASSTHROUGH_RE = re.compile(
     r"Waiting for peer repl(?:y|ies)|"
     r"Waiting on \d+ subagent(?:\(s\)|s)?|"
     r"Updating plan \(\d+/\d+\)|"
-    r"Local (?:LLM|model) loaded(?:\s*\([^)]+\))?|"
+    r"Local (?:LLM|model) loaded(?:\s*\((?:\d+(?:\.\d+)?\s*(?:GB|MB)(?:\s*VRAM)?|\d+)\))?|"
     r"Local GPU standby|"
-    r"GPU rendering(?:\s*\([^)]+\))?|"
-    r"GPU \d+ active(?:\s*\([^)]+\))?|"
+    r"GPU rendering(?:\s*\((?:\d+(?:\s*jobs?)?|\d+/\d+|\d+%|\+\d+\s*q)\))?|"
+    r"GPU \d+ active(?:\s*\((?:\d+(?:\s*jobs?)?|\d+/\d+|\d+%|\+\d+\s*q)\))?|"
     r"Local GPU job done|"
     r"Huddling face-to-face"
     r")$"
@@ -154,12 +158,14 @@ class PrivacyFilter:
     def __init__(self, config_path: Optional[Path] = None) -> None:
         self.config_path = config_path or (get_config_dir() / "privacy.json")
         self._lock = threading.RLock()
-        self._mtime: float = -1.0
+        self._mtime: Tuple[int, int] = (0, -1)
         self._last_reload_mono: float = -10.0
         self._cfg: dict = dict(DEFAULT_PRIVACY_CONFIG)
         self._extra_re: Optional[re.Pattern[str]] = None
         self._session_slots: Dict[str, int] = {}
         self._project_slots: Dict[str, str] = {}
+        self._next_session_slot: int = 1
+        self._next_project_slot: int = 0
         self._ensure_config()
         self.reload_if_changed(force=True)
 
@@ -180,7 +186,8 @@ class PrivacyFilter:
                 st = self.config_path.stat()
             except OSError:
                 return
-            if not force and st.st_mtime == self._mtime:
+            sig = (st.st_mtime_ns, st.st_size)
+            if not force and sig == self._mtime:
                 return
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00"))
@@ -194,7 +201,7 @@ class PrivacyFilter:
                     merged["session_aliases"] = {}
                 raw_words = merged.get("extra_sensitive_words")
                 if isinstance(raw_words, (list, tuple)):
-                    words = [re.escape(str(w).strip()) for w in raw_words if str(w).strip()]
+                    words = [re.escape(w.strip()) for w in raw_words if isinstance(w, str) and w.strip()]
                 else:
                     words = []
                     merged["extra_sensitive_words"] = []
@@ -205,7 +212,7 @@ class PrivacyFilter:
                     merged["max_label_len"] = 18
                 self._cfg = merged
                 self._extra_re = re.compile("|".join(words), re.IGNORECASE) if words else None
-                self._mtime = st.st_mtime
+                self._mtime = sig
             except Exception:
                 pass
 
@@ -219,6 +226,7 @@ class PrivacyFilter:
         if mode not in ("safe", "minimal", "full"):
             return
         with self._lock:
+            self.reload_if_changed(force=True)
             self._cfg["mode"] = mode
             self._save()
 
@@ -227,6 +235,7 @@ class PrivacyFilter:
         if not sid:
             return
         with self._lock:
+            self.reload_if_changed(force=True)
             raw_aliases = self._cfg.get("session_aliases")
             aliases = dict(raw_aliases) if isinstance(raw_aliases, dict) else {}
             clean_raw = " ".join(alias.strip().split())
@@ -268,7 +277,8 @@ class PrivacyFilter:
                     if attempt == 2:
                         raise
                     time.sleep(0.03)
-            self._mtime = self.config_path.stat().st_mtime
+            st = self.config_path.stat()
+            self._mtime = (st.st_mtime_ns, st.st_size)
             self._last_reload_mono = time.monotonic()
         except OSError:
             if tmp_path is not None:
@@ -278,26 +288,47 @@ class PrivacyFilter:
                     pass
 
     def _slot_for_session(self, session_id: str) -> int:
-        if session_id not in self._session_slots:
-            self._session_slots[session_id] = len(self._session_slots) + 1
-        return self._session_slots[session_id]
+        if session_id in self._session_slots:
+            val = self._session_slots.pop(session_id)
+            self._session_slots[session_id] = val
+            return val
+        val = self._next_session_slot
+        self._next_session_slot += 1
+        self._session_slots[session_id] = val
+        while len(self._session_slots) > 2000:
+            self._session_slots.pop(next(iter(self._session_slots)), None)
+        return val
 
     def _slot_for_project(self, project: str) -> str:
-        if project not in self._project_slots:
-            idx = len(self._project_slots)
-            letter = chr(ord("A") + (idx % 26))
-            self._project_slots[project] = f"Project {letter}"
-        return self._project_slots[project]
+        if project in self._project_slots:
+            val = self._project_slots.pop(project)
+            self._project_slots[project] = val
+            return val
+        idx = self._next_project_slot
+        self._next_project_slot += 1
+        label = f"Project {chr(ord('A') + idx)}" if idx < 26 else f"Project {idx + 1}"
+        self._project_slots[project] = label
+        while len(self._project_slots) > 1000:
+            self._project_slots.pop(next(iter(self._project_slots)), None)
+        return label
 
     def _match_sensitive_bucket(self, text: str) -> Optional[str]:
         if not text:
             return None
-        if self._extra_re and self._extra_re.search(text):
+        bounded = text[:4096]
+        norm = _CAMEL_SPLIT_RE.sub(r"\1 \2", bounded).replace("_", " ").replace("-", " ")
+        if self._extra_re and (self._extra_re.search(bounded) or self._extra_re.search(norm)):
             return "Private"
         for label, pat in SENSITIVE_BUCKETS:
-            if pat.search(text):
+            if pat.search(bounded) or pat.search(norm):
                 return label
-        if EMAIL_RE.search(text) or HEX_SECRET_RE.search(text) or API_SECRET_RE.search(text):
+        if (
+            ("@" in bounded and EMAIL_RE.search(bounded))
+            or CARD_RE.search(bounded)
+            or THAI_ID_RE.search(bounded)
+            or HEX_SECRET_RE.search(bounded)
+            or API_SECRET_RE.search(bounded)
+        ):
             return "Private"
         return None
 
@@ -329,11 +360,16 @@ class PrivacyFilter:
 
     @staticmethod
     def _strip_sensitive_tokens(text: str) -> str:
-        s = URL_RE.sub("", text)
-        s = EMAIL_RE.sub("", s)
+        s = text[:4096]
+        s = URL_RE.sub("", s)
+        if "@" in s:
+            s = EMAIL_RE.sub("", s)
         s = WIN_PATH_RE.sub("", s)
         s = IPV4_RE.sub("", s)
-        s = HOST_PORT_RE.sub("", s)
+        if ":" in s:
+            s = HOST_PORT_RE.sub("", s)
+        s = CARD_RE.sub("", s)
+        s = THAI_ID_RE.sub("", s)
         s = PHONE_RE.sub("", s)
         s = API_SECRET_RE.sub("", s)
         s = HEX_SECRET_RE.sub("", s)
@@ -372,8 +408,9 @@ class PrivacyFilter:
                     "gpu": "GPU Worker",
                 }
                 if self.mode != "minimal" and role.lower() not in role_names:
+                    proj_sensitive = bool(self.mode == "safe" and project and self._match_sensitive_bucket(project))
                     sub_raw = " ".join(str(raw_title or "").strip().split())
-                    if sub_raw and not (self.mode == "safe" and self._match_sensitive_bucket(sub_raw)):
+                    if sub_raw and not proj_sensitive and not (self.mode == "safe" and self._match_sensitive_bucket(sub_raw)):
                         sub_clean = self._strip_sensitive_tokens(sub_raw)
                         sub_clean = " ".join(sub_clean.split())
                         if sub_clean and (self.mode == "full" or len(sub_clean) <= 32):
@@ -385,22 +422,14 @@ class PrivacyFilter:
                 return f"Crew #{slot}"
 
             # 2. Check raw prompt/title for any sensitive topic/pattern (0 AI tokens!)
-            text = " ".join(str(raw_title or "").strip().split())
+            text = " ".join(str(raw_title or "").strip()[:4096].split())
             if self.mode == "safe":
                 bucket = self._match_sensitive_bucket(text)
                 if bucket:
                     return f"{bucket} #{slot}"
 
-            # Strip URLs, paths, emails, IPs, host:port, phones, API keys, hex secrets, long numbers before shortening
-            cleaned = URL_RE.sub("", text)
-            cleaned = EMAIL_RE.sub("", cleaned)
-            cleaned = WIN_PATH_RE.sub("", cleaned)
-            cleaned = IPV4_RE.sub("", cleaned)
-            cleaned = HOST_PORT_RE.sub("", cleaned)
-            cleaned = PHONE_RE.sub("", cleaned)
-            cleaned = API_SECRET_RE.sub("", cleaned)
-            cleaned = HEX_SECRET_RE.sub("", cleaned)
-            cleaned = LONG_NUM_RE.sub("", cleaned)
+            # Strip URLs, paths, emails, IPs, host:port, cards, IDs, phones, API keys, hex secrets, long numbers before shortening
+            cleaned = self._strip_sensitive_tokens(text)
             cleaned = re.sub(r"[<>`\"'{}[\]]+", " ", cleaned)
             cleaned = " ".join(cleaned.split())
 
@@ -433,24 +462,54 @@ class PrivacyFilter:
     def _is_thai_comb(ch: str) -> bool:
         return ch in ("\u0e31", "\u0e33") or ("\u0e34" <= ch <= "\u0e3a") or ("\u0e47" <= ch <= "\u0e4e")
 
+    @staticmethod
+    def _is_cluster_extender(ch: str) -> bool:
+        if ch in ("\u200d", "\ufe0e", "\ufe0f", "\u0e31", "\u0e33"):
+            return True
+        if ("\u0e34" <= ch <= "\u0e3a") or ("\u0e47" <= ch <= "\u0e4e"):
+            return True
+        if "\U0001f3fb" <= ch <= "\U0001f3ff":
+            return True
+        return unicodedata.category(ch) in ("Mn", "Mc", "Me")
+
     @classmethod
     def _thai_safe_trim(cls, text: str, max_len: int) -> str:
-        """Trim text without splitting Thai combining clusters, dropping า/ำ, or leaving orphan เ/แ/โ/ใ/ไ."""
-        if len(text) <= max_len:
-            return text
+        """Trim text without splitting Unicode grapheme clusters (Thai, NFD accents, ZWJ/flag/skin-tone emoji)."""
+        norm = unicodedata.normalize("NFC", text)
+        if len(norm) <= max_len:
+            return norm
         end = max(1, max_len - 1)
-        # Only roll back a Thai cluster if the dropped character at `end` is a combining mark!
-        if end < len(text) and cls._is_thai_comb(text[end]):
-            while end > 0 and cls._is_thai_comb(text[end - 1]):
+        while end > 0 and end < len(norm):
+            dropped = norm[end]
+            prev = norm[end - 1]
+            if dropped == "\u0e32" and ("\u0e48" <= prev <= "\u0e4b"):
                 end -= 1
-            if end > 0:
+                while end > 0 and cls._is_thai_comb(norm[end - 1]):
+                    end -= 1
+                if end > 0:
+                    end -= 1
+                continue
+            if cls._is_cluster_extender(dropped) or prev == "\u200d":
                 end -= 1
-        cut = text[:end]
-        # Strip trailing punctuation connectors & dangling Thai leading vowels (เ แ โ ใ ไ) — NEVER า/ำ or complete tone marks!
-        while cut and (cut[-1] in " &-·:/,|(.…" or ("\u0e40" <= cut[-1] <= "\u0e44")):
+                while end > 0 and (cls._is_cluster_extender(norm[end - 1]) or norm[end - 1] == "\u200d"):
+                    end -= 1
+                if end > 0:
+                    end -= 1
+                continue
+            break
+        if end > 0 and ("\U0001f1e6" <= norm[end - 1] <= "\U0001f1ff"):
+            ri_count = 0
+            k = end - 1
+            while k >= 0 and ("\U0001f1e6" <= norm[k] <= "\U0001f1ff"):
+                ri_count += 1
+                k -= 1
+            if ri_count % 2 == 1:
+                end -= 1
+        cut = norm[:end]
+        while cut and (cut[-1] in " &-·:/,|(.…\u200d" or ("\u0e40" <= cut[-1] <= "\u0e44")):
             cut = cut[:-1]
         if not cut:
-            cut = text[: max(1, max_len - 1)].rstrip()
+            cut = norm[: max(1, max_len - 1)].rstrip()
         return cut + "…"
 
     def sanitize_detail(self, activity: str, raw_detail: str = "", allow_demo: bool = False) -> str:
@@ -463,19 +522,25 @@ class PrivacyFilter:
                 return SAFE_ACTIVITY_DETAILS.get(activity, "Working")
             if self.mode == "safe":
                 if allow_demo and raw_detail and raw_detail.strip():
-                    return self._thai_safe_trim(raw_detail.strip(), 32)
-                if raw_detail and _SAFE_DETAIL_PASSTHROUGH_RE.match(raw_detail.strip()):
-                    return raw_detail.strip()
+                    return self._thai_safe_trim(raw_detail.strip()[:256], 32)
+                clean_safe_det = raw_detail.strip() if raw_detail else ""
+                if clean_safe_det and len(clean_safe_det) <= 128 and _SAFE_DETAIL_PASSTHROUGH_RE.match(clean_safe_det):
+                    return clean_safe_det
                 return SAFE_ACTIVITY_DETAILS.get(activity, "Working")
-            # Full mode: still strip secrets/emails/URLs/paths/IPs/phones
-            cleaned = raw_detail
+            # Full mode: still strip secrets/emails/URLs/paths/IPs/cards/IDs/phones/long numbers
+            cleaned = str(raw_detail or "")[:4096]
             cleaned = API_SECRET_RE.sub("[key]", cleaned)
             cleaned = HEX_SECRET_RE.sub("[key]", cleaned)
             cleaned = URL_RE.sub("[url]", cleaned)
-            cleaned = EMAIL_RE.sub("[redacted]", cleaned)
+            if "@" in cleaned:
+                cleaned = EMAIL_RE.sub("[redacted]", cleaned)
             cleaned = IPV4_RE.sub("[ip]", cleaned)
-            cleaned = HOST_PORT_RE.sub("[host]", cleaned)
+            if ":" in cleaned:
+                cleaned = HOST_PORT_RE.sub("[host]", cleaned)
+            cleaned = CARD_RE.sub("[redacted]", cleaned)
+            cleaned = THAI_ID_RE.sub("[redacted]", cleaned)
             cleaned = PHONE_RE.sub("[redacted]", cleaned)
+            cleaned = LONG_NUM_RE.sub("[redacted]", cleaned)
             cleaned = WIN_PATH_RE.sub("[path]", cleaned)
             cleaned = " ".join(cleaned.split())
             return self._thai_safe_trim(cleaned, 32) if cleaned else SAFE_ACTIVITY_DETAILS.get(activity, "Working")

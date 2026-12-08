@@ -23,9 +23,10 @@ if not defined PY_CMD (
 if not defined PY_CMD goto :no_python
 
 %PY_CMD% -m idlecrews %*
-if errorlevel 1 pause
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" pause
 popd
-exit /b 0
+exit /b %RC%
 
 :unextracted_zip
 echo.
@@ -42,6 +43,7 @@ echo  IdleCrews requires Python 3.8 or newer: https://www.python.org/downloads/
 echo  Check "Add python.exe to PATH" during installation, then re-run.
 echo ====================================================================
 echo.
+set "OPEN_DL="
 set /p "OPEN_DL=Open the Python download page in your browser now? [Y/N]: "
 if /i "%OPEN_DL%"=="Y" start "" "https://www.python.org/downloads/"
 popd

@@ -151,6 +151,34 @@ class _ClaudeTrack:
     seen_msg_usage: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
 
 
+def _safe_nonneg_int(val: object, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        import math
+        f = float(val)  # type: ignore[arg-type]
+        return max(0, int(f)) if math.isfinite(f) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _is_system_xml_block(txt: str) -> bool:
+    s = txt.strip()
+    if not s.startswith("<"):
+        return False
+    low = s.lower()
+    return low.startswith((
+        "<system-reminder>",
+        "<command-name>",
+        "<command-message>",
+        "<command-args>",
+        "<local-command-",
+        "<task-notification>",
+        "<ide_opened_file>",
+        "<ide_selection>",
+    ))
+
+
 class ClaudeCodeAdapter(AgentAdapter):
     """Zero-config, read-only adapter for Claude Code JSONL transcripts."""
 
@@ -183,7 +211,8 @@ class ClaudeCodeAdapter(AgentAdapter):
     def _discover_files(self, now: float) -> List[Tuple[Path, float, int, bool, Optional[str]]]:
         if not self.projects_dir.exists():
             return []
-        found: List[Tuple[Path, float, int, bool, Optional[str]]] = []
+        captains: List[Tuple[Path, float, int, bool, Optional[str]]] = []
+        subagents: List[Tuple[Path, float, int, bool, Optional[str]]] = []
         cutoff = now - self.lookback_seconds
         try:
             with os.scandir(self.projects_dir) as proj_it:
@@ -200,7 +229,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                                         continue
                                     clamped_mt = min(st.st_mtime, now)
                                     if clamped_mt >= cutoff:
-                                        found.append((Path(ent.path), clamped_mt, st.st_size, False, None))
+                                        captains.append((Path(ent.path), clamped_mt, st.st_size, False, None))
                                 elif ent.is_dir(follow_symlinks=False):
                                     sub_dir = os.path.join(ent.path, "subagents")
                                     if os.path.isdir(sub_dir):
@@ -215,15 +244,19 @@ class ClaudeCodeAdapter(AgentAdapter):
                                                             continue
                                                         s_mt = min(sst.st_mtime, now)
                                                         if s_mt >= now - 600.0:
-                                                            found.append((Path(s_ent.path), s_mt, sst.st_size, True, parent_sid))
+                                                            subagents.append((Path(s_ent.path), s_mt, sst.st_size, True, parent_sid))
                                         except OSError:
                                             continue
                     except OSError:
                         continue
         except OSError:
             return []
-        found.sort(key=lambda item: item[1], reverse=True)
-        return found[: self.max_sessions * 3]
+        captains.sort(key=lambda item: item[1], reverse=True)
+        kept_caps = captains[: self.max_sessions * 2]
+        kept_parent_sids = {item[0].stem for item in kept_caps}
+        subagents = [s for s in subagents if s[4] in kept_parent_sids]
+        subagents.sort(key=lambda item: item[1], reverse=True)
+        return kept_caps + subagents[: self.max_sessions * 3]
 
     def _consume_line(self, track: _ClaudeTrack, raw_line: str, now: float) -> None:
         line = raw_line.strip()
@@ -269,8 +302,10 @@ class ClaudeCodeAdapter(AgentAdapter):
                             track.pending_tool_ids.pop(tid, None)
                         if blk.get("is_error") is True:
                             had_err = True
-                    elif btype == "text" and str(blk.get("text") or "").strip():
-                        has_user_text = True
+                    elif btype == "text":
+                        tval = str(blk.get("text") or "").strip()
+                        if tval and not _is_system_xml_block(tval):
+                            has_user_text = True
                 if has_tool_res and not has_user_text:
                     track.updated_at = max(track.updated_at, ts)
                     if had_err:
@@ -286,14 +321,16 @@ class ClaudeCodeAdapter(AgentAdapter):
                 text_snip = " ".join(
                     str(b.get("text") or "").strip()
                     for b in content
-                    if isinstance(b, dict) and str(b.get("type") or "").lower() == "text"
+                    if isinstance(b, dict)
+                    and str(b.get("type") or "").lower() == "text"
+                    and not _is_system_xml_block(str(b.get("text") or ""))
                 ).strip()
             elif isinstance(content, str):
                 text_snip = content.strip()
             else:
                 return
 
-            if not text_snip or ev.get("isMeta") is True:
+            if not text_snip or ev.get("isMeta") is True or _is_system_xml_block(text_snip):
                 return
             if not track.title:
                 first_line = text_snip.splitlines()[0].strip()
@@ -330,28 +367,29 @@ class ClaudeCodeAdapter(AgentAdapter):
                 track.model = model.strip()[:64]
             usage = msg.get("usage")
             if isinstance(usage, dict):
-                inp = int(usage.get("input_tokens") or 0)
-                out = int(usage.get("output_tokens") or 0)
-                cread = int(usage.get("cache_read_input_tokens") or 0)
-                ccreate = int(usage.get("cache_creation_input_tokens") or 0)
+                inp = _safe_nonneg_int(usage.get("input_tokens"))
+                out = _safe_nonneg_int(usage.get("output_tokens"))
+                cread = _safe_nonneg_int(usage.get("cache_read_input_tokens"))
+                ccreate = _safe_nonneg_int(usage.get("cache_creation_input_tokens"))
+                eff_inp = inp + ccreate
                 ctx = inp + cread + ccreate
                 if ctx > 0:
                     track.context_tokens = ctx
                 msg_id = str(msg.get("id") or "").strip()
                 if msg_id:
                     prev_in, prev_out, prev_cr = track.seen_msg_usage.get(msg_id, (0, 0, 0))
-                    if inp > prev_in:
-                        track.total_input_tokens += (inp - prev_in)
+                    if eff_inp > prev_in:
+                        track.total_input_tokens += (eff_inp - prev_in)
                     if out > prev_out:
                         track.total_output_tokens += (out - prev_out)
                     if cread > prev_cr:
                         track.total_cache_read_tokens += (cread - prev_cr)
-                    track.seen_msg_usage[msg_id] = (max(prev_in, inp), max(prev_out, out), max(prev_cr, cread))
+                    track.seen_msg_usage[msg_id] = (max(prev_in, eff_inp), max(prev_out, out), max(prev_cr, cread))
                     if len(track.seen_msg_usage) > 128:
                         track.seen_msg_usage.pop(next(iter(track.seen_msg_usage)))
                 else:
-                    if inp > 0:
-                        track.total_input_tokens += inp
+                    if eff_inp > 0:
+                        track.total_input_tokens += eff_inp
                     if out > 0:
                         track.total_output_tokens += out
                     if cread > 0:
@@ -407,7 +445,8 @@ class ClaudeCodeAdapter(AgentAdapter):
             track.updated_at = max(track.updated_at, ts)
             if saw_tool:
                 return
-            if saw_text and stop_reason in ("end_turn", "stop_sequence") and not track.pending_tool_ids:
+            if saw_text and stop_reason in ("end_turn", "stop_sequence", "max_tokens", "refusal"):
+                track.pending_tool_ids.clear()
                 if track.zone != "ready":
                     track.tasks_done += 1
                 track.zone = "ready"
@@ -427,12 +466,18 @@ class ClaudeCodeAdapter(AgentAdapter):
         track.last_mtime = mtime
         track.last_size = size
         valid = b""
+        head_meta = b""
         try:
             with track.path.open("rb") as fh:
                 if track.offset == 0 and size > 262_144:
-                    # On cold boot of huge transcripts, tail the latest 256 KB cleanly
+                    # Extract bounded top-of-file metadata (cwd/summary/title) before seeking to the latest 256 KB tail!
+                    hb = fh.read(16384)
+                    hnl = hb.rfind(b"\n")
+                    if hnl != -1:
+                        head_meta = hb[: hnl + 1]
                     fh.seek(size - 262_144)
                     fh.readline()
+                    track.offset = fh.tell()
                 else:
                     fh.seek(track.offset)
                 for _ in range(4):
@@ -442,7 +487,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                     last_nl = chunk.rfind(b"\n")
                     if last_nl == -1:
                         if len(chunk) >= 524_288:
-                            # Single JSONL line >512 KB (e.g. base64 screenshot): skip past next newline & keep reading!
+                            # Single JSONL line >512 KB (e.g. base64 screenshot): skip past next newline & clear pending tool wait!
                             skipped = False
                             while True:
                                 more = fh.read(131_072)
@@ -452,6 +497,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                                 if nl != -1:
                                     next_off = fh.tell() - (len(more) - nl - 1)
                                     track.offset = next_off
+                                    track.pending_tool_ids.clear()
                                     fh.seek(next_off)
                                     skipped = True
                                     break
@@ -466,14 +512,32 @@ class ClaudeCodeAdapter(AgentAdapter):
                     fh.seek(next_off)
         except OSError:
             return
+        if head_meta:
+            for hline in head_meta.decode("utf-8", errors="replace").split("\n"):
+                hline = hline.strip()
+                if not hline:
+                    continue
+                try:
+                    hev = json.loads(hline)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(hev, dict):
+                    continue
+                hcwd = hev.get("cwd")
+                if isinstance(hcwd, str) and hcwd.strip():
+                    track.project = _project_from_cwd(hcwd, track.path.parent.name)
+                if str(hev.get("type") or "").lower() == "summary":
+                    hs = str(hev.get("summary") or "").strip()
+                    if hs:
+                        track.title = hs[:80]
         if not valid:
             return
-        for raw_line in valid.decode("utf-8", errors="replace").splitlines():
+        for raw_line in valid.decode("utf-8", errors="replace").split("\n"):
             self._consume_line(track, raw_line, now)
 
     def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
         now = now if now is not None else time.time()
-        discover_gap = 2.0 if (self._last_discover_empty and not self._tracks) else 0.9
+        discover_gap = 4.5 if self._tracks else 2.0
         if (now - self._last_discover) >= discover_gap or (now - self._last_discover) < -5.0:
             self._last_discover = now
             files = self._discover_files(now)
@@ -487,13 +551,16 @@ class ClaudeCodeAdapter(AgentAdapter):
                 tr = self._tracks.get(cid)
                 if tr is None:
                     proj_dir_name = fpath.parent.parent.parent.name if is_sub else fpath.parent.name
+                    parent_cid = f"claude-{parent_sid[:36]}" if (is_sub and parent_sid) else None
+                    parent_tr = self._tracks.get(parent_cid) if parent_cid else None
+                    init_proj = parent_tr.project if parent_tr is not None else _project_from_cwd("", proj_dir_name)
                     tr = _ClaudeTrack(
                         crew_id=cid,
                         raw_session_id=raw_sid,
                         path=fpath,
                         is_subagent=is_sub,
-                        parent_crew_id=f"claude-{parent_sid[:36]}" if (is_sub and parent_sid) else None,
-                        project=_project_from_cwd("", proj_dir_name),
+                        parent_crew_id=parent_cid,
+                        project=init_proj,
                         role="subagent" if is_sub else "captain",
                         color_index=_stable_color(cid),
                         updated_at=mtime,
@@ -503,14 +570,16 @@ class ClaudeCodeAdapter(AgentAdapter):
                 self._read_incremental(tr, size, mtime, now)
             # Prune tracks whose files vanished or aged out
             for cid in list(self._tracks.keys()):
-                if cid not in seen_ids and (now - self._tracks[cid].updated_at) > self.lookback_seconds:
+                tr_c = self._tracks[cid]
+                if not tr_c.path.exists() or (cid not in seen_ids and (now - tr_c.updated_at) > self.lookback_seconds):
                     del self._tracks[cid]
         else:
             # Fast stat check on already-tracked active files
-            for tr in list(self._tracks.values()):
+            for cid, tr in list(self._tracks.items()):
                 try:
                     st = tr.path.stat()
                 except OSError:
+                    del self._tracks[cid]
                     continue
                 mt = min(st.st_mtime, now)
                 if st.st_size != tr.last_size or mt > tr.last_mtime:
@@ -529,17 +598,27 @@ class ClaudeCodeAdapter(AgentAdapter):
             raw_detail = tr.raw_detail
             if zone == "briefing" and (now - tr.last_user_input_at) >= 2.2:
                 zone = "working"
+                tr.zone = "working"
             if zone == "working" and age > self.idle_decay_seconds:
                 zone = "ready"
                 activity = "idle"
                 raw_detail = "Finished & ready at hub"
-                tr.tasks_done += 1
+                if tr.activity != "waiting":
+                    tr.tasks_done += 1
                 tr.zone = "ready"
                 tr.activity = "idle"
+                tr.raw_detail = raw_detail
+                tr.pending_tool_ids.clear()
             if tr.is_subagent and zone == "ready" and age > self.subagent_retire_seconds:
+                # Keep retired subagent cached at its current EOF offset until _discover_files() ages it out
+                # so we NEVER re-read the whole JSONL from byte 0 or resurrect decayed subagents every 4.5s!
                 continue
             if tr.is_subagent and tr.parent_crew_id and tr.parent_crew_id not in active_caps:
                 continue
+            if tr.is_subagent and tr.parent_crew_id and tr.parent_crew_id in self._tracks:
+                parent_proj = self._tracks[tr.parent_crew_id].project
+                if parent_proj:
+                    tr.project = parent_proj
 
             raw_name = tr.title or f"Claude · {tr.project}"
             safe_proj = self.privacy.sanitize_project(tr.project)

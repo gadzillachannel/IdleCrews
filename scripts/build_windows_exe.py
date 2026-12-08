@@ -121,10 +121,32 @@ def verify_bundle(bundle_dir: Path) -> None:
     print(f"[OK] Verified standalone bundle: {bundle_dir} ({size_mb:.1f} MB uncompressed, 0 bloat, 0 leaks)")
 
 
+def _verify_version_info_synced(version: str) -> None:
+    """Fail fast if packaging/version_info.txt is out of sync with src/idlecrews/__init__.py."""
+    vi_path = PACKAGING / "version_info.txt"
+    if not vi_path.is_file():
+        return
+    txt = vi_path.read_text(encoding="utf-8")
+    base_ver = version.split("-", 1)[0]
+    parts = [int(p) for p in base_ver.split(".") if p.isdigit()]
+    while len(parts) < 4:
+        parts.append(0)
+    want_tuple = f"({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]})"
+    if f"filevers={want_tuple}" not in txt or f"StringStruct('ProductVersion', '{version}')" not in txt:
+        raise RuntimeError(
+            f"packaging/version_info.txt is out of sync with __version__='{version}' (expected filevers={want_tuple} and ProductVersion='{version}')"
+        )
+
+
 def write_portable_zip(bundle_dir: Path, out_zip: Path) -> None:
     preview_bat = (
         "@echo off\r\n"
         "cd /d \"%~dp0\"\r\n"
+        "if not exist \"%~dp0IdleCrews.exe\" (\r\n"
+        "  echo [IdleCrews] Please EXTRACT the ZIP folder first before launching!\r\n"
+        "  pause\r\n"
+        "  exit /b 1\r\n"
+        ")\r\n"
         "start \"\" \"%~dp0IdleCrews.exe\" --preview --mode demo\r\n"
     ).encode("ascii")
 
@@ -154,12 +176,15 @@ def find_iscc() -> Path | None:
     return None
 
 
-def write_sha256sums(dist_dir: Path) -> Path:
+def write_sha256sums(dist_dir: Path, version: str = "") -> Path:
     lines: list[str] = []
+    prefix = f"IdleCrews-v{version}-" if version else ""
     for p in sorted(dist_dir.iterdir()):
         if not p.is_file() or p.name == "SHA256SUMS.txt":
             continue
         if p.suffix.lower() not in (".zip", ".exe"):
+            continue
+        if prefix and not p.name.startswith(prefix):
             continue
         h = hashlib.sha256()
         with p.open("rb") as fh:
@@ -202,6 +227,7 @@ def _ensure_isolated_build_python() -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build standalone Windows IdleCrews.exe & portable ZIP")
     parser.add_argument("--skip-installer", action="store_true", help="Skip Inno Setup compilation even if ISCC exists")
+    parser.add_argument("--require-installer", action="store_true", help="Fail if Inno Setup (ISCC.exe) is missing or installer fails")
     parser.add_argument("--regen-icon", action="store_true", help="Force regenerate packaging/IdleCrews.ico")
     parser.add_argument(
         "--isolated",
@@ -215,11 +241,25 @@ def main() -> int:
         return 1
 
     version = _read_version()
+    _verify_version_info_synced(version)
+    build_py = _ensure_isolated_build_python() if args.isolated else Path(sys.executable)
+
     ico = PACKAGING / "IdleCrews.ico"
     if args.regen_icon or not ico.is_file():
-        generate_app_icon(ico)
-
-    build_py = _ensure_isolated_build_python() if args.isolated else Path(sys.executable)
+        if args.isolated and build_py != Path(sys.executable):
+            # Run icon generator inside the isolated venv where Pillow is guaranteed installed!
+            subprocess.run(
+                [
+                    str(build_py),
+                    "-c",
+                    f"import importlib.util; from pathlib import Path; "
+                    f"s=importlib.util.spec_from_file_location('_b', {str(Path(__file__).resolve())!r}); "
+                    f"m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.generate_app_icon(Path({str(ico)!r}))",
+                ],
+                check=True,
+            )
+        else:
+            generate_app_icon(ico)
 
     cmd = [
         str(build_py),
@@ -255,10 +295,16 @@ def main() -> int:
             setup_exe = DIST / f"IdleCrews-v{version}-windows-setup.exe"
             if setup_exe.is_file():
                 print(f"[OK] Built Windows installer: {setup_exe} ({setup_exe.stat().st_size / (1024 * 1024):.1f} MB)")
+            elif args.require_installer:
+                print(f"[FAIL] Expected Windows installer missing after ISCC: {setup_exe}", file=sys.stderr)
+                return 1
+        elif args.require_installer:
+            print("[FAIL] --require-installer specified but Inno Setup (ISCC.exe) was not found!", file=sys.stderr)
+            return 1
         else:
             print("[INFO] Inno Setup (ISCC.exe) not installed locally; installer builds automatically in GitHub Actions release.yml.")
 
-    write_sha256sums(DIST)
+    write_sha256sums(DIST, version=version)
     return 0
 
 

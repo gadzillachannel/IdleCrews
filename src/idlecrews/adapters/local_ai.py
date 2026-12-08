@@ -58,42 +58,47 @@ def _safe_nonneg_int(val: object, default: int = 0) -> int:
         return default
 
 
-def _listening_ipv4_ports(candidate_ports: Set[int]) -> Optional[Set[int]]:
-    """Return subset of candidate_ports currently listening on IPv4/IPv6 (~0.1 ms), or None on transient OS error."""
+_V6_LOOPBACK_BYTES = (b"\x00" * 16, b"\x00" * 15 + b"\x01")
+
+
+def _listening_ports_by_family(candidate_ports: Set[int]) -> Optional[Dict[int, Set[str]]]:
+    """Return {port: {'127.0.0.1', '::1'}} for candidate_ports listening on loopback/wildcard (~0.1 ms)."""
     if not candidate_ports:
-        return set()
+        return {}
     if sys.platform == "win32":
         try:
             iphlpapi = ctypes.windll.iphlpapi
+            open_map: Dict[int, Set[str]] = {}
             AF_INET = 2
             TCP_TABLE_BASIC_LISTENER = 0
             size = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_BASIC_LISTENER, 0)
-            if size.value <= 4:
-                return set()
-            buf = None
-            for _ in range(3):
-                size.value = max(size.value + 512, 4096)
-                buf = ctypes.create_string_buffer(size.value)
-                res = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_BASIC_LISTENER, 0)
-                if res == 0:
-                    break
-                if res != 122:
+            if size.value > 4:
+                buf = None
+                for _ in range(3):
+                    size.value = max(size.value + 512, 4096)
+                    buf = ctypes.create_string_buffer(size.value)
+                    res = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_BASIC_LISTENER, 0)
+                    if res == 0:
+                        break
+                    if res != 122:
+                        return None
+                else:
                     return None
-            else:
-                return None
-            raw = buf.raw
-            num_entries = struct.unpack_from("<I", raw, 0)[0]
-            open_ports: Set[int] = set()
-            for i in range(num_entries):
-                off = 4 + i * 20
-                if off + 20 > len(raw):
-                    break
-                _, _, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
-                port = socket.ntohs(lport & 0xFFFF)
-                if port in candidate_ports:
-                    open_ports.add(port)
-            # Also query IPv6 listeners (AF_INET6=23, TCP_TABLE_OWNER_PID_LISTENER=3, 56-byte rows)
+                raw = buf.raw
+                num_entries = struct.unpack_from("<I", raw, 0)[0]
+                for i in range(num_entries):
+                    off = 4 + i * 20
+                    if off + 20 > len(raw):
+                        break
+                    _, laddr, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                    # Only include wildcard (0.0.0.0) or IPv4 loopback (127.0.0.1) binds!
+                    if laddr not in (0, 0x0100007F):
+                        continue
+                    port = socket.ntohs(lport & 0xFFFF)
+                    if port in candidate_ports:
+                        open_map.setdefault(port, set()).add("127.0.0.1")
+            # Always query IPv6 listeners even when IPv4 listener table is empty!
             try:
                 AF_INET6 = 23
                 TCP_TABLE_OWNER_PID_LISTENER = 3
@@ -117,28 +122,31 @@ def _listening_ipv4_ports(candidate_ports: Set[int]) -> Optional[Set[int]]:
                             off = 4 + i * 56
                             if off + 56 > len(raw6):
                                 break
+                            addr6 = raw6[off : off + 16]
+                            if addr6 not in _V6_LOOPBACK_BYTES:
+                                continue
                             lport = struct.unpack_from("<I", raw6, off + 20)[0]
                             port = socket.ntohs(lport & 0xFFFF)
                             if port in candidate_ports:
-                                open_ports.add(port)
+                                open_map.setdefault(port, set()).add("::1")
             except Exception:
                 pass
-            return open_ports
+            return open_map
         except Exception:
             return None
 
-    # macOS / Linux: loopback ECONNREFUSED returns immediately (<0.1 ms); check IPv4 + IPv6 ::1
-    open_ports = set()
+    open_map = {}
     for port in candidate_ports:
-        opened = False
-        for fam, addr in ((socket.AF_INET, ("127.0.0.1", port)), (socket.AF_INET6, ("::1", port))):
+        for fam, addr, fam_host in (
+            (socket.AF_INET, ("127.0.0.1", port), "127.0.0.1"),
+            (socket.AF_INET6, ("::1", port), "::1"),
+        ):
             s = None
             try:
                 s = socket.socket(fam, socket.SOCK_STREAM)
                 s.settimeout(0.03)
                 if s.connect_ex(addr) == 0:
-                    opened = True
-                    break
+                    open_map.setdefault(port, set()).add(fam_host)
             except OSError:
                 pass
             finally:
@@ -147,9 +155,16 @@ def _listening_ipv4_ports(candidate_ports: Set[int]) -> Optional[Set[int]]:
                         s.close()
                     except OSError:
                         pass
-        if opened:
-            open_ports.add(port)
-    return open_ports
+    return open_map
+
+
+def _listening_ipv4_ports(candidate_ports: Set[int]) -> Optional[Set[int]]:
+    """Return subset of candidate_ports currently listening on IPv4/IPv6 loopback (~0.1 ms), or None on error."""
+    fam_map = _listening_ports_by_family(candidate_ports)
+    if fam_map is None:
+        return None
+    _HTTP_TLS.port_families = fam_map
+    return set(fam_map.keys())
 
 
 def _parse_env_port(env_name: str, default: int) -> int:
@@ -168,6 +183,9 @@ def _parse_ollama_host_port(default_port: int = 11434) -> Tuple[str, int]:
     raw = (os.environ.get("OLLAMA_HOST") or "").strip()
     if not raw:
         return "127.0.0.1", default_port
+    # Handle standard unbracketed IPv6 Ollama values like "::" or "::1" cleanly
+    if raw in ("::", "::1", "[::]", "[::1]"):
+        return "::1", default_port
     cand = raw if "://" in raw else f"http://{raw}"
     try:
         parsed = urllib.parse.urlparse(cand)
@@ -186,21 +204,40 @@ def _parse_ollama_host_port(default_port: int = 11434) -> Tuple[str, int]:
         return "127.0.0.1", default_port
 
 
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block 3xx redirects so local probes can NEVER be redirected off loopback."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 _HTTP_TLS = threading.local()
 
 
 def _http_get_json(url: str, timeout: float = 1.15, max_bytes: int = 524288) -> Optional[dict]:
     _HTTP_TLS.status = 0
+    deadline = time.monotonic() + max(0.3, float(timeout)) + 0.35
     try:
         req = urllib.request.Request(url, method="GET")
         with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             _HTTP_TLS.status = int(getattr(resp, "status", 200) or 200)
-            raw = resp.read(max_bytes)
-            parsed = json.loads(raw.decode("utf-8", errors="ignore"))
+            buf = bytearray()
+            while len(buf) < max_bytes:
+                if time.monotonic() > deadline:
+                    return None
+                chunk = resp.read(min(32768, max_bytes - len(buf)))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            parsed = json.loads(buf.decode("utf-8", errors="ignore"))
             return parsed if isinstance(parsed, dict) else None
     except urllib.error.HTTPError as exc:
         _HTTP_TLS.status = int(getattr(exc, "code", 400) or 400)
+        try:
+            exc.close()
+        except Exception:
+            pass
         return None
     except Exception:
         return None
@@ -216,12 +253,18 @@ def _http_get_json_loopback(
     timeout: float = 1.15,
     max_bytes: int = 524288,
 ) -> Optional[dict]:
+    fam_map = getattr(_HTTP_TLS, "port_families", None)
+    fams = fam_map.get(port) if isinstance(fam_map, dict) else None
+    if fams and host not in fams and _http_get_json is _DEFAULT_HTTP_GET_JSON:
+        host = next(iter(fams))
     h_url = f"[{host}]" if ":" in host else host
     res = _http_get_json(f"http://{h_url}:{port}{path}", timeout=timeout, max_bytes=max_bytes)
     if res is not None:
         return res
     if _http_get_json is _DEFAULT_HTTP_GET_JSON and getattr(_HTTP_TLS, "status", 0) == 0:
         alt = "::1" if host == "127.0.0.1" else "127.0.0.1"
+        if fams and alt not in fams:
+            return None
         alt_url = f"[{alt}]" if ":" in alt else alt
         return _http_get_json(f"http://{alt_url}:{port}{path}", timeout=timeout, max_bytes=max_bytes)
     return None
@@ -467,21 +510,28 @@ class LocalAIAdapter(AgentAdapter):
                                 "color_index": 4,
                             }
                     elif sd_status == 404:
-                        # Stock Forge/A1111 launched without --api -> still detect cleanly via Gradio /config!
-                        # Modded A1111/Forge /config JSON easily exceeds 512 KB, so allow up to 4 MB.
-                        gcfg = _http_get_json_loopback(self.sdwebui_port, "/config", timeout=0.9, max_bytes=4_194_304)
-                        if isinstance(gcfg, dict) and isinstance(gcfg.get("components"), list):
-                            blob = str(gcfg.get("title") or "").lower() + " " + str(gcfg.get("components")[:12]).lower()
-                            if any(k in blob for k in ("stable diffusion", "forge", "txt2img", "img2img", "sd_model_checkpoint")):
-                                servers_meta["sd_webui"] = {"port": self.sdwebui_port, "running": True, "api_disabled": True}
-                                detected_standby["local-sdwebui"] = {
-                                    "name": "SD Forge",
-                                    "detail": "Local GPU standby",
-                                    "tool": "sdwebui",
-                                    "project": "SD Forge",
-                                    "role": "artist",
-                                    "color_index": 4,
-                                }
+                        # Stock Forge/A1111 launched without --api -> detect cleanly via Gradio /config (cached 30s to avoid 4MB re-downloads!)
+                        now_m = time.monotonic()
+                        if getattr(self, "_sd_gradio_ok_until", 0.0) > now_m:
+                            is_sd_gradio = True
+                        else:
+                            gcfg = _http_get_json_loopback(self.sdwebui_port, "/config", timeout=0.9, max_bytes=4_194_304)
+                            is_sd_gradio = False
+                            if isinstance(gcfg, dict) and isinstance(gcfg.get("components"), list):
+                                blob = str(gcfg.get("title") or "").lower() + " " + str(gcfg.get("components")[:12]).lower()
+                                is_sd_gradio = any(k in blob for k in ("stable diffusion", "forge", "txt2img", "img2img", "sd_model_checkpoint"))
+                            if is_sd_gradio:
+                                self._sd_gradio_ok_until = now_m + 30.0
+                        if is_sd_gradio:
+                            servers_meta["sd_webui"] = {"port": self.sdwebui_port, "running": True, "api_disabled": True}
+                            detected_standby["local-sdwebui"] = {
+                                "name": "SD Forge",
+                                "detail": "Local GPU standby",
+                                "tool": "sdwebui",
+                                "project": "SD Forge",
+                                "role": "artist",
+                                "color_index": 4,
+                            }
                 except Exception:
                     pass
             else:
@@ -654,7 +704,23 @@ class LocalAIAdapter(AgentAdapter):
             with self._lock:
                 if gen is not None and gen != self._probe_gen:
                     return
-                self._detected_servers = servers_meta
+                # Preserve server metadata for 1st-strike transient misses matching 2-strike worker hysteresis
+                merged_meta = dict(servers_meta)
+                for srv_k, srv_v in self._detected_servers.items():
+                    if srv_k not in merged_meta:
+                        wid_map = {
+                            "comfyui": "local-comfyui",
+                            "comfyui_desktop": "local-comfyui-desktop",
+                            "sd_webui": "local-sdwebui",
+                            "ollama": "local-ollama",
+                            "lmstudio": "local-lmstudio",
+                            "koboldcpp": "local-koboldcpp",
+                            "llamacpp": "local-llamacpp",
+                        }
+                        w_ref = self._workers.get(wid_map.get(srv_k, ""))
+                        if w_ref is not None and w_ref.server_up and wid_map.get(srv_k, "") not in confirmed_closed and w_ref.miss_strikes < 1:
+                            merged_meta[srv_k] = srv_v
+                self._detected_servers = merged_meta
 
                 # 1) Upsert active workers
                 for wid, info in detected_active.items():
@@ -762,6 +828,7 @@ class LocalAIAdapter(AgentAdapter):
                         if st.miss_strikes >= 2:
                             if st.active:
                                 st.active = False
+                                st.tasks_done += 1
                                 st.raw_detail = "Local GPU job done"
                                 st.updated_at = now
                                 st.last_active_at = now
@@ -811,13 +878,21 @@ class LocalAIAdapter(AgentAdapter):
                         probe_gen = self._probe_gen
                         should_spawn = True
                 if should_spawn:
+                    port_fams = dict(getattr(_HTTP_TLS, "port_families", {}) or {})
+                    def _run_probe(op=open_ports, n=now, pg=probe_gen, pf=port_fams) -> None:
+                        _HTTP_TLS.port_families = pf
+                        self._probe_worker_thread(op, n, pg)
+
                     t = threading.Thread(
-                        target=self._probe_worker_thread,
-                        args=(open_ports, now, probe_gen),
+                        target=_run_probe,
                         name="idlecrews-local-ai-probe",
                         daemon=True,
                     )
-                    t.start()
+                    try:
+                        t.start()
+                    except RuntimeError:
+                        with self._lock:
+                            self._probing = False
             else:
                 with self._lock:
                     self._probe_gen += 1
@@ -826,6 +901,7 @@ class LocalAIAdapter(AgentAdapter):
                         st.server_up = False
                         if st.active:
                             st.active = False
+                            st.tasks_done += 1
                             st.miss_strikes = 0
                             st.raw_detail = "Local GPU job done"
                             st.updated_at = now

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "idlecrews"
 version = "1.0.2"
 description = "Zero-AI-token, ~0 MB app VRAM 3D mini-crew desktop companion & overlay for AI coding sessions and local GPU workflows."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
   { name = "Gadzilla Channel" },
 ]
@@ -16,21 +17,21 @@ classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Win32 (MS Windows)",
   "Environment :: MacOS X",
+  "Environment :: X11 Applications",
   "Environment :: Web Environment",
   "Intended Audience :: Developers",
   "Intended Audience :: End Users/Desktop",
-  "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.8",
   "Programming Language :: Python :: 3.9",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Desktop Environment",
   "Topic :: Software Development :: User Interfaces",
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
@@ -41,10 +42,10 @@ Issues = "https://github.com/gadzillachannel/IdleCrews/issues"
 
 [project.optional-dependencies]
 windows = [
-  "pystray>=0.19.5",
-  "pywin32>=306",
-  "Pillow>=10.0.0",
-  "psutil>=5.9.0",
+  "pystray>=0.19.5; sys_platform == 'win32'",
+  "pywin32>=306; sys_platform == 'win32'",
+  "Pillow>=10.0.0; sys_platform == 'win32'",
+  "psutil>=5.9.0; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -63,3 +64,11 @@ where = ["src"]
   "ui/stage/crew_renderer.js",
   "ui/stage/labels_ui.js",
 ]
+"share/idlecrews/examples" = [
+  "examples/claude_code_hook.py",
+  "examples/cursor_hook.py",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

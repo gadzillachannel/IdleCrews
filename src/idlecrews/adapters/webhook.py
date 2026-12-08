@@ -14,10 +14,15 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 
-def _safe_int(val: Any, default: int = 0) -> int:
+def _safe_int(val: Any, default: int = 0, min_val: Optional[int] = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
     try:
         f = float(val)
-        return int(f) if math.isfinite(f) else default
+        if not math.isfinite(f):
+            return default
+        iv = int(f)
+        return max(min_val, iv) if min_val is not None else iv
     except (TypeError, ValueError, OverflowError):
         return default
 
@@ -88,9 +93,15 @@ class WebhookAdapter(AgentAdapter):
 
         raw_name = str(data.get("name") or (prev.raw_name if prev else cid[:14]))[:128]
         raw_project = str(data.get("project") or "")[:64] if "project" in data else (prev.raw_project if prev else "")
-        raw_detail = str(data.get("detail") or (prev.raw_detail if prev else ""))[:160]
+        if "detail" in data and data.get("detail") is not None:
+            raw_detail = str(data.get("detail"))[:160]
+        elif zone == "ready":
+            raw_detail = "Ready at hub"
+        else:
+            raw_detail = prev.raw_detail if prev else ""
         source = str(data.get("source") or (prev.member.source if prev else "webhook"))[:32]
-        parent_id = data.get("parent_id", prev.member.parent_id if prev else None)
+        parent_id_raw = data.get("parent_id", prev.member.parent_id if prev else None)
+        parent_id = str(parent_id_raw).strip()[:96] if parent_id_raw else None
         is_sub = bool(data.get("is_subagent", bool(parent_id)))
         tool_hint = str(data.get("tool") or (prev.member.tool if prev else "")).strip().lower()
         default_role = (
@@ -108,7 +119,12 @@ class WebhookAdapter(AgentAdapter):
         prev_tasks_done = prev.member.tasks_done if prev else 0
         tasks_done = _safe_int(data.get("tasks_done"), prev_tasks_done + (1 if completed_turn else 0))
 
-        pct = data.get("progress_pct", prev.member.progress_pct if (prev and not restarting_turn) else None)
+        if "progress_pct" in data:
+            pct = data.get("progress_pct")
+        elif zone == "ready" or restarting_turn:
+            pct = None
+        else:
+            pct = prev.member.progress_pct if prev else None
         if pct is not None:
             try:
                 f_pct = float(pct)
@@ -122,23 +138,28 @@ class WebhookAdapter(AgentAdapter):
             ttl = f_ttl if math.isfinite(f_ttl) else base_ttl
         except (TypeError, ValueError, OverflowError):
             ttl = base_ttl
+        default_steps = (
+            (prev.member.turn_steps if prev else 0)
+            if zone == "ready"
+            else (1 if (prev is None or restarting_turn) else (prev.member.turn_steps + 1))
+        )
         member = CrewMember(
             id=cid,
             source=source,
             name=raw_name,
             project=raw_project,
             role=role,
-            parent_id=str(parent_id) if parent_id else None,
+            parent_id=parent_id,
             activity=activity,
             zone=zone,
             detail=raw_detail,
             tool=str(data.get("tool") or (prev.member.tool if prev else source))[:48],
-            color_index=_safe_int(data.get("color_index"), prev.member.color_index if prev else _stable_color(cid)) % 6,
+            color_index=_safe_int(data.get("color_index"), prev.member.color_index if prev else _stable_color(cid), min_val=None) % 6,
             is_subagent=is_sub,
             progress_pct=pct,
-            progress_done=_safe_int(data.get("progress_done"), 0 if restarting_turn else (prev.member.progress_done if prev else 0)),
-            progress_total=_safe_int(data.get("progress_total"), 0 if restarting_turn else (prev.member.progress_total if prev else 0)),
-            turn_steps=_safe_int(data.get("turn_steps"), 1 if (prev is None or restarting_turn) else (prev.member.turn_steps + 1)),
+            progress_done=_safe_int(data.get("progress_done"), 0 if (restarting_turn or zone == "ready") else (prev.member.progress_done if prev else 0)),
+            progress_total=_safe_int(data.get("progress_total"), 0 if (restarting_turn or zone == "ready") else (prev.member.progress_total if prev else 0)),
+            turn_steps=_safe_int(data.get("turn_steps"), default_steps),
             turn_started_at=now if (prev is None or restarting_turn or not prev.member.turn_started_at) else prev.member.turn_started_at,
             last_user_input_at=now if (prev is None or restarting_turn) else prev.member.last_user_input_at,
             context_tokens=_safe_int(data.get("context_tokens"), prev.member.context_tokens if prev else 0),
@@ -156,7 +177,10 @@ class WebhookAdapter(AgentAdapter):
             if expired:
                 self._entries.pop(k, None)
         if cid not in self._entries and len(self._entries) >= 64:
-            oldest_k = min(self._entries.keys(), key=lambda k: self._entries[k].expires_mono)
+            oldest_k = min(
+                self._entries.keys(),
+                key=lambda k: self._entries[k].expires_at if custom_now else self._entries[k].expires_mono,
+            )
             self._entries.pop(oldest_k, None)
         self._entries[cid] = _PushEntry(
             member=member,
@@ -169,16 +193,17 @@ class WebhookAdapter(AgentAdapter):
         )
 
         # Optional AI-to-AI handoff pulse (peer_to -> target crew ID or "ARCHIVE")
-        peer_to = str(data.get("peer_to") or "").strip()
+        peer_to = str(data.get("peer_to") or "").strip()[:96]
         if peer_to:
             pkind = str(data.get("peer_kind") or ("ask_archive" if peer_to == "ARCHIVE" else "ask_live"))
             if pkind not in ("message", "spawn", "report", "ask_live", "ask_archive"):
                 pkind = "ask_live"
-            raw_plabel = str(data.get("peer_label") or ("Past Log" if peer_to == "ARCHIVE" else "handoff"))
-            if self.privacy.mode == "minimal":
-                safe_plabel = "Past Log" if peer_to == "ARCHIVE" else "handoff"
+            raw_plabel = str(data.get("peer_label") or ("Past Log" if peer_to == "ARCHIVE" else "handoff"))[:128]
+            if self.privacy.mode == "minimal" or (self.privacy.mode == "safe" and raw_plabel in ("Past Log", "handoff")):
+                safe_plabel = "Past Log" if peer_to == "ARCHIVE" else (raw_plabel if raw_plabel in ("Past Log", "handoff") else "handoff")
             else:
-                safe_plabel = self.privacy.sanitize_detail("communicating", raw_plabel)[:16] or "handoff"
+                san = self.privacy.sanitize_detail("communicating", raw_plabel)
+                safe_plabel = self.privacy._thai_safe_trim(san, 16) if len(san) > 16 else (san or "handoff")
             self._pending_pulses.append(
                 CommPulse(
                     id=self._next_pulse_id(),
@@ -211,6 +236,8 @@ class WebhookAdapter(AgentAdapter):
 
         crews: List[CrewMember] = []
         for entry in self._entries.values():
+            if entry.member.zone == "briefing" and (now - entry.member.last_user_input_at) >= 2.2:
+                entry.member.zone = "working"
             m = CrewMember(**entry.member.to_dict())
             m.project = self.privacy.sanitize_project(entry.raw_project)
             m.name = self.privacy.sanitize_session_name(

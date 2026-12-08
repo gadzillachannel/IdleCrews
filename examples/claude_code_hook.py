@@ -78,13 +78,12 @@ def _validated_loopback_url(raw_url: str) -> str:
 
 
 def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
-    """Return subset of candidates currently listening on Windows IPv4/IPv6 in ~0.2ms (avoids 500ms+ SYN stall)."""
+    """Return subset of candidates currently listening on Windows IPv4/IPv6 loopback/wildcard in ~0.2ms."""
     if sys.platform != "win32" or not candidates:
         return None
     try:
         iphlpapi = ctypes.windll.iphlpapi
         found: Set[int] = set()
-        # Query IPv4 listeners (AF_INET=2, TCP_TABLE_BASIC_LISTENER=0, 20-byte rows)
         size = ctypes.c_ulong(0)
         iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 0, 0)
         if size.value > 4:
@@ -105,11 +104,12 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                     off = 4 + i * 20
                     if off + 20 > len(raw):
                         break
-                    _, _, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                    _, laddr, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                    if laddr not in (0, 0x0100007F):
+                        continue
                     p = socket.ntohs(lport & 0xFFFF)
                     if p in candidates:
                         found.add(p)
-        # Also query IPv6 listeners (AF_INET6=23, TCP_TABLE_OWNER_PID_LISTENER=3, 56-byte rows)
         try:
             size6 = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size6), False, 23, 3, 0)
@@ -127,10 +127,13 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                 if buf6 is not None:
                     raw6 = buf6.raw
                     n6 = struct.unpack_from("<I", raw6, 0)[0]
+                    v6_ok = (b"\x00" * 16, b"\x00" * 15 + b"\x01")
                     for i in range(n6):
                         off = 4 + i * 56
                         if off + 56 > len(raw6):
                             break
+                        if raw6[off : off + 16] not in v6_ok:
+                            continue
                         lport = struct.unpack_from("<I", raw6, off + 20)[0]
                         p = socket.ntohs(lport & 0xFFFF)
                         if p in candidates:
@@ -145,9 +148,19 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
 def _read_overlay_pid_port() -> Optional[int]:
     """Read actual active overlay port from overlay.pid if IdleCrews fell back to 47822..47829."""
     candidates = []
-    local_app = os.environ.get("LOCALAPPDATA")
-    if local_app:
-        candidates.append(Path(local_app) / "IdleCrews" / "logs" / "overlay.pid")
+    data_override = (os.environ.get("IDLECREWS_DATA_DIR") or "").strip()
+    if data_override:
+        candidates.append(Path(data_override).expanduser() / "logs" / "overlay.pid")
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(Path(local_app) / "IdleCrews" / "logs" / "overlay.pid")
+    elif sys.platform == "darwin":
+        candidates.append(Path.home() / "Library" / "Application Support" / "IdleCrews" / "logs" / "overlay.pid")
+    else:
+        xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+        base = Path(xdg).expanduser() if (xdg and Path(xdg).expanduser().is_absolute()) else (Path.home() / ".local" / "share")
+        candidates.append(base / "idlecrews" / "logs" / "overlay.pid")
     candidates.append(Path(__file__).resolve().parent.parent / "logs" / "overlay.pid")
     for p in candidates:
         try:
@@ -162,7 +175,7 @@ def _read_overlay_pid_port() -> Optional[int]:
 
 
 def _fast_post_json(host: str, port: int, path: str, body: bytes, timeout: float = 0.25) -> bool:
-    """Zero-urllib raw socket HTTP POST (avoids urllib import overhead & respects strict timeout)."""
+    """Zero-urllib raw socket HTTP POST verifying HTTP 200 IdleCrews response."""
     fam = socket.AF_INET6 if ":" in host else socket.AF_INET
     h_hdr = f"[{host}]" if ":" in host else host
     req = (
@@ -178,8 +191,19 @@ def _fast_post_json(host: str, port: int, path: str, body: bytes, timeout: float
         sock.settimeout(timeout)
         sock.connect((host, port))
         sock.sendall(req)
-        resp = sock.recv(128)
-        return resp.startswith(b"HTTP/1.")
+        chunks = []
+        total = 0
+        while total < 2048:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if b'"ok"' in chunk:
+                break
+        resp = b"".join(chunks)
+        first = resp.split(b"\r\n", 1)[0]
+        return first.startswith(b"HTTP/1.") and b" 200 " in first and b'"ok"' in resp
     except OSError:
         return False
     finally:
@@ -229,7 +253,7 @@ def _is_real_python_exe(path: str) -> bool:
     if not path or not os.path.isfile(path):
         return False
     low = path.replace("/", "\\").lower()
-    if "\\microsoft\\windowsapps\\" in low:
+    if "\\microsoft\\windowsapps\\" in low or os.path.basename(low) == "pythonw.exe":
         return False
     try:
         return os.path.getsize(path) > 1024
@@ -238,11 +262,16 @@ def _is_real_python_exe(path: str) -> bool:
 
 
 def _resolve_hook_python() -> str:
-    """Return a real Python interpreter for hook commands (never a frozen IdleCrews.exe or WindowsApps stub)."""
+    """Return a real console Python interpreter for hook commands (never pythonw.exe, frozen .exe, or WindowsApps stub)."""
     import shutil
 
-    if not getattr(sys, "frozen", False) and sys.executable and _is_real_python_exe(sys.executable):
-        return sys.executable
+    if not getattr(sys, "frozen", False) and sys.executable:
+        if os.path.basename(sys.executable).lower() == "pythonw.exe":
+            sibling = os.path.join(os.path.dirname(sys.executable), "python.exe")
+            if _is_real_python_exe(sibling):
+                return sibling
+        elif _is_real_python_exe(sys.executable):
+            return sys.executable
     candidates = ("python",) if sys.platform == "win32" else ("python3", "python")
     for name in candidates:
         found = shutil.which(name) or ""
@@ -252,16 +281,40 @@ def _resolve_hook_python() -> str:
 
 
 def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
-    """Wrap hook in a 1-line fail-open Python check so moving/deleting IdleCrews ALWAYS exits 0 (never exit 2!)."""
+    """Wrap hook in a 1-line fail-open Python check so moving/deleting/locking IdleCrews ALWAYS exits 0!"""
     py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
     sp = str(script_path.resolve()).replace("\\", "/")
     py_q = py.replace("\\", "/")
     return (
         f'"{py_q}" -S -c '
-        f'"import os,runpy,sys; p=sys.argv[1]; sys.argv=[p]+sys.argv[2:]; '
-        f'runpy.run_path(p,run_name=\'__main__\') if os.path.isfile(p) else None" '
+        f'"import os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; sys.argv=[p]+sys.argv[2:]; '
+        f'exec(\'try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass\')" '
         f'"{sp}"'
     )
+
+
+def _strip_idlecrews_entries(arr: list) -> Tuple[list, int]:
+    """Remove ONLY IdleCrews hook entries inside matcher groups, preserving unrelated user hooks in the same group."""
+    kept: list = []
+    removed = 0
+    for item in arr:
+        if isinstance(item, dict) and isinstance(item.get("hooks"), list):
+            sub_hooks = item["hooks"]
+            new_sub = [h for h in sub_hooks if HOOK_MARKER not in json.dumps(h)]
+            diff = len(sub_hooks) - len(new_sub)
+            removed += diff
+            if new_sub:
+                if diff > 0:
+                    copy_item = dict(item)
+                    copy_item["hooks"] = new_sub
+                    kept.append(copy_item)
+                else:
+                    kept.append(item)
+        elif HOOK_MARKER in json.dumps(item):
+            removed += 1
+        else:
+            kept.append(item)
+    return kept, removed
 
 
 def install_claude_hook(script_path: Optional[Path] = None, settings_path: Optional[Path] = None) -> Tuple[bool, str]:
@@ -301,7 +354,7 @@ def install_claude_hook(script_path: Optional[Path] = None, settings_path: Optio
             if not isinstance(arr, list):
                 arr = []
             # Remove any existing IdleCrews entry before inserting clean latest
-            cleaned = [item for item in arr if HOOK_MARKER not in json.dumps(item)]
+            cleaned, _ = _strip_idlecrews_entries(arr)
             entry: Dict[str, Any] = {"hooks": [{"type": "command", "command": cmd}]}
             if matcher is not None:
                 entry["matcher"] = matcher
@@ -341,8 +394,8 @@ def uninstall_claude_hook(settings_path: Optional[Path] = None) -> Tuple[bool, s
         for ev_name in list(hooks.keys()):
             arr = hooks.get(ev_name)
             if isinstance(arr, list):
-                kept = [item for item in arr if HOOK_MARKER not in json.dumps(item)]
-                removed += len(arr) - len(kept)
+                kept, rem_n = _strip_idlecrews_entries(arr)
+                removed += rem_n
                 if kept:
                     hooks[ev_name] = kept
                 else:
@@ -389,7 +442,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     req_port = u.port or 47821
     path = u.path or "/api/event"
 
-    port = req_port
+    target_ports: List[int] = [req_port]
     if sys.platform == "win32":
         cand_ports = {req_port} if env_url else set(FALLBACK_PORTS)
         pid_port = None if env_url else _read_overlay_pid_port()
@@ -399,23 +452,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         if listening is not None:
             if not listening:
                 return 0
-            if pid_port and pid_port in listening:
-                port = pid_port
-            elif req_port in listening:
-                port = req_port
-            else:
-                port = min(listening)
+            ordered: List[int] = []
+            for p_try in ([pid_port] if pid_port else []) + [req_port] + sorted(listening):
+                if p_try and p_try in listening and p_try not in ordered:
+                    ordered.append(p_try)
+            target_ports = ordered
+    elif not env_url:
+        pid_port = _read_overlay_pid_port()
+        ordered = []
+        for p_try in ([pid_port] if pid_port else []) + list(FALLBACK_PORTS):
+            if p_try and p_try not in ordered:
+                ordered.append(p_try)
+        target_ports = ordered
 
     try:
-        raw_bytes = sys.stdin.buffer.read(262144) if hasattr(sys.stdin, "buffer") else sys.stdin.read(262144).encode("utf-8")
+        raw_bytes = sys.stdin.buffer.read(4 * 1024 * 1024) if hasattr(sys.stdin, "buffer") else sys.stdin.read(4 * 1024 * 1024).encode("utf-8")
         raw = raw_bytes.decode("utf-8", errors="replace")
         hook_data = json.loads(raw) if raw.strip() else {}
         if not isinstance(hook_data, dict):
             hook_data = {}
     except Exception:
-        hook_data = {}
+        return 0
 
-    session_id = str(hook_data.get("session_id") or "claude-main")[:36]
+    session_id = str(hook_data.get("session_id") or "").strip()[:36]
+    if not session_id:
+        # Never fabricate a stuck phantom "claude-main" crew on truncated/empty stdin!
+        return 0
     event_name = str(hook_data.get("hook_event_name") or (args[0] if args else "PreToolUse"))
     ev_low = event_name.lower()
     tool_name = str(hook_data.get("tool_name") or "")
@@ -430,22 +492,25 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if ev_low == "sessionend":
         payload: Dict[str, Any] = {"id": f"claude-{session_id}", "remove": True}
-    elif ev_low == "subagentstop" and agent_id:
-        payload = {"id": f"claude-sub-{agent_id}", "remove": True}
-    elif ev_low == "subagentstart" and agent_id:
-        payload = {
-            "id": f"claude-sub-{agent_id}",
-            "parent_id": f"claude-{session_id}",
-            "is_subagent": True,
-            "name": agent_type or "Subagent",
-            "project": project,
-            "role": "subagent",
-            "source": "claude_code",
-            "tool": agent_type or "agent",
-            "activity": "thinking",
-            "zone": "working",
-            "detail": "Subagent working",
-        }
+    elif ev_low in ("subagentstop", "subagentstart"):
+        if not agent_id:
+            return 0
+        if ev_low == "subagentstop":
+            payload = {"id": f"claude-sub-{agent_id}", "remove": True}
+        else:
+            payload = {
+                "id": f"claude-sub-{agent_id}",
+                "parent_id": f"claude-{session_id}",
+                "is_subagent": True,
+                "name": agent_type or "Subagent",
+                "project": project,
+                "role": "subagent",
+                "source": "claude_code",
+                "tool": agent_type or "agent",
+                "activity": "thinking",
+                "zone": "working",
+                "detail": "Subagent working",
+            }
     else:
         mapped = _map_activity(event_name, tool_name, hook_data)
         if mapped is None:
@@ -479,7 +544,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 payload["detail"] = f"Updating plan ({done_c}/{len(todos)})"
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    _fast_post_json(host, port, path, body, timeout=0.25)
+    for p_try in target_ports:
+        if _fast_post_json(host, p_try, path, body, timeout=0.25):
+            break
     return 0
 
 

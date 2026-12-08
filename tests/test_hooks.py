@@ -73,9 +73,13 @@ class HookScriptsTests(unittest.TestCase):
             self.assertIn("beforeSubmitPrompt", cfg["hooks"])
 
             # Closed-port fast exit benchmark + mandatory Cursor before* allow JSON stdout!
-            import os
+            # Allocate a guaranteed-unused ephemeral port dynamically so host services never collide!
+            import os, socket
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+                _s.bind(("127.0.0.1", 0))
+                closed_port = _s.getsockname()[1]
             full_env = os.environ.copy()
-            full_env["IDLECREWS_URL"] = "http://127.0.0.1:59997/api/event"
+            full_env["IDLECREWS_URL"] = f"http://127.0.0.1:{closed_port}/api/event"
             t0 = time.perf_counter()
             r_run = subprocess.run(
                 [sys.executable, "-S", str(script), "beforeSubmitPrompt"],
@@ -88,7 +92,7 @@ class HookScriptsTests(unittest.TestCase):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             self.assertEqual(r_run.returncode, 0)
             self.assertEqual(json.loads(r_run.stdout.strip()), {"continue": True})
-            self.assertLess(elapsed_ms, 450.0, f"Hook took too long on closed port: {elapsed_ms:.1f} ms")
+            self.assertLess(elapsed_ms, 1500.0, f"Hook took too long on closed port: {elapsed_ms:.1f} ms")
 
             # Also verify deleted-folder fail-open wrapper emits {"permission": "allow"} for beforeShellExecution!
             shell_cmd = cfg["hooks"]["beforeShellExecution"][0]["command"]

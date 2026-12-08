@@ -3,29 +3,31 @@
 set -e
 
 # Resolve symlinks so double-clicking a Desktop alias/symlink still finds the IdleCrews folder
+CDPATH=''
 SOURCE="$0"
 while [ -L "$SOURCE" ]; do
-  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  DIR="$(CDPATH='' cd -P "$(dirname "$SOURCE")" && pwd)"
   SOURCE="$(readlink "$SOURCE")"
   case "$SOURCE" in
     /*) ;;
     *) SOURCE="$DIR/$SOURCE" ;;
   esac
 done
-APP_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+APP_DIR="$(CDPATH='' cd -P "$(dirname "$SOURCE")" && pwd)"
 cd "$APP_DIR" || exit 1
 
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
 export PYTHONUTF8=1
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
 # Locate a real Python 3.8+ without triggering Apple's /usr/bin/python3 Xcode CLT popup stub
 PY_BIN=""
 for cand in \
-  "$(command -v python3 2>/dev/null || true)" \
   /opt/homebrew/bin/python3 \
   /usr/local/bin/python3 \
-  /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+  /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+  /Library/Frameworks/Python.framework/Versions/3.*/bin/python3 \
+  "$(command -v python3 2>/dev/null || true)"; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
   if [ "$cand" = "/usr/bin/python3" ]; then
     if ! xcode-select -p >/dev/null 2>&1; then

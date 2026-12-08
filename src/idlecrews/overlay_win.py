@@ -52,14 +52,24 @@ from idlecrews.server import IdleCrewsServer
 if sys.platform != "win32":  # pragma: no cover
     raise RuntimeError("overlay_win.py is Windows-only; on macOS/Linux use Start_Mac.command, Start_Linux.sh, or python3 -m idlecrews")
 
-# Enable Per-Monitor DPI Awareness (v2) BEFORE any Win32 rect / ImageGrab calls!
+# Enable Per-Monitor DPI Awareness v2 BEFORE any Win32 rect / ImageGrab calls!
+_dpi_set = False
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+    _u32_dpi = ctypes.windll.user32
+    _u32_dpi.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    _u32_dpi.SetProcessDpiAwarenessContext.restype = ctypes.c_int
+    _dpi_set = bool(_u32_dpi.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)))
 except Exception:
+    _dpi_set = False
+if not _dpi_set:
     try:
-        ctypes.windll.user32.SetProcessDPIAware()
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
-        pass
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 import pystray  # type: ignore
 import win32api  # type: ignore
@@ -331,6 +341,8 @@ class WindowsOverlayApp:
         self._vis_heal_strikes: int = 0
         self._last_swp_diag: Dict[str, Any] = {}
         self._last_dpi: int = 96
+        self._off_monitor_strikes: int = 0
+        self._desktop_was_locked: bool = False
         self._bound_at_mono: float = 0.0
         self._launch_mutex: Optional[int] = None
         self._log_lock = threading.Lock()
@@ -664,6 +676,7 @@ class WindowsOverlayApp:
         self._check_stale_user_drag()
         base_flags = {
             "rev": self._state_rev,
+            "consented": self.consented,
             "click_through": self.click_through,
             "auto_blank": self.auto_blank,
             "user_placed": self._user_placed,
@@ -781,13 +794,16 @@ class WindowsOverlayApp:
             if done:
                 done_flag = True
                 # Stay parked & locked permanently where user dropped it (including Monitor 2!)
-                self._parked_luma = None
+                # Keep previous _parked_luma during async re-sample to avoid flashing Dark on Light IDEs!
                 self._reset_baselines()
                 self._parked_proven = True
                 self._user_placed = True
                 self._away_from_home = False
                 self._blocked_strikes = 0
-                self._last_relocate_at = time.time()
+                now_d = time.time()
+                self._last_relocate_at = now_d
+                # 1.1s Smart Dodge grace after user finishes dragging so overlay never rockets off the cursor!
+                self._last_dodge_at = max(self._last_dodge_at, now_d + 0.65)
         if done_flag:
             # Re-apply SetWindowRgn if dragged across mixed-DPI monitors (100% <-> 150%)!
             try:
@@ -1066,7 +1082,10 @@ class WindowsOverlayApp:
         )
         if res == IDYES:
             self.consented = True
+            self._bump_rev()
             self._save_config()
+            self.sync_tray_menu()
+            self._refresh_surface_luma_async(delay=0.15)
             return True
         return False
 
@@ -1387,6 +1406,12 @@ class WindowsOverlayApp:
             pass
 
         # Slice off 100% of Edge's client-drawn titlebar & border via SetWindowRgn!
+        # NEVER call SetWindowRgn while minimized/iconic (Win32 returns (-32000,-32000) tiny rect!).
+        try:
+            if win32gui.IsIconic(self.hwnd):
+                return
+        except Exception:
+            pass
         rgn = None
         try:
             l, t, r, b = win32gui.GetWindowRect(self.hwnd)
@@ -1404,6 +1429,12 @@ class WindowsOverlayApp:
                     win32gui.DeleteObject(rgn)
                 except Exception:
                     pass
+
+    def _flush_dirty_style(self) -> None:
+        """Apply deferred viewport/DPI style update once motion transitions & user drags complete."""
+        if self._style_dirty and not self._in_transition and not self._user_dragging and not self._stop_ev.is_set():
+            self._style_dirty = False
+            self._apply_window_style()
 
     def _apply_window_style(self, reassert_show: bool = False) -> None:
         with self._style_lock:
@@ -1561,7 +1592,10 @@ class WindowsOverlayApp:
                 self._user_placed = True
                 self._away_from_home = False
                 self._blocked_strikes = 0
-                self._last_relocate_at = time.time()
+                now_r = time.time()
+                self._last_relocate_at = now_r
+                # 1.1s Smart Dodge grace after user finishes resizing!
+                self._last_dodge_at = max(self._last_dodge_at, now_r + 0.65)
         if done_meta is not None:
             start_w, start_h = done_meta
             self._save_config()
@@ -1662,12 +1696,12 @@ class WindowsOverlayApp:
                         overlay_w=vis_w, overlay_h=vis_h, exclude_rect=excl, title_keywords=self.host_titles
                     )
             if spot is not None:
-                self._blank_tracker.record_move(vis, now)
                 new_w = (spot.width + self._side_crop * 2) if self.auto_fit_size else None
                 new_h = (spot.height + self._top_crop + self._bot_crop) if self.auto_fit_size else None
                 tx = spot.x - self._side_crop
                 ty = spot.y - self._top_crop
                 if self._transition_window_to(tx, ty, new_w=new_w, new_h=new_h, require_dodge=False):
+                    self._blank_tracker.record_move(vis, now)
                     self._parked_luma = spot.mean_luma
                     self._reset_baselines()
                     self._parked_proven = (self._blank_tracker.samples >= 4 and spot.std_dev <= 12.0)
@@ -1765,6 +1799,13 @@ class WindowsOverlayApp:
             want_reassert = True
         if want_reassert:
             self._last_reassert_at = now_h
+        # Restore iconic/minimized window BEFORE computing SetWindowRgn inside _apply_window_style!
+        if self.hwnd and win32gui.IsWindow(self.hwnd):
+            try:
+                if win32gui.IsIconic(self.hwnd):
+                    win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+            except Exception:
+                pass
         self._apply_window_style(reassert_show=want_reassert)
         self._set_visible(True, force=True)
         # Re-verify actual anomaly after healing (catches persistent buried_behind_fg against elevated/topmost apps!)
@@ -1791,15 +1832,22 @@ class WindowsOverlayApp:
         if not self.hwnd or not win32gui.IsWindow(self.hwnd) or self._user_dragging or self._in_transition:
             return
         try:
-            # 1. Monitor hot-unplug / resolution change recovery:
+            if win32gui.IsIconic(self.hwnd):
+                return
+            # 1. Monitor hot-unplug / resolution change recovery (require 3 consecutive checks ~6s so DisplayPort wake never clobbers Monitor 2!):
             hmon_null = win32api.MonitorFromWindow(self.hwnd, getattr(win32con, "MONITOR_DEFAULTTONULL", 0))
             if not hmon_null:
-                hmon = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
-                wl, wt, wr, wb = win32api.GetMonitorInfo(hmon)["Work"]
-                nx = max(wl + 12, min(wr - self.width - 12, self._cur_x))
-                ny = max(wt + 12, min(wb - self.height - 12, self._cur_y))
-                self._move_window(nx, ny, save=True)
-                self._log_autoblank("monitor_recover", x=nx, y=ny, work=[wl, wt, wr, wb])
+                self._off_monitor_strikes += 1
+                if self._off_monitor_strikes >= 3:
+                    hmon = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
+                    wl, wt, wr, wb = win32api.GetMonitorInfo(hmon)["Work"]
+                    nx = max(wl + 12, min(wr - self.width - 12, self._cur_x))
+                    ny = max(wt + 12, min(wb - self.height - 12, self._cur_y))
+                    self._move_window(nx, ny, save=(not self._user_placed))
+                    self._off_monitor_strikes = 0
+                    self._log_autoblank("monitor_recover", x=nx, y=ny, work=[wl, wt, wr, wb])
+            else:
+                self._off_monitor_strikes = 0
             # 2. Mixed-DPI monitor move or Windows scale change -> rescale crops & re-apply SetWindowRgn!
             dpi = _get_dpi_for_window(self.hwnd)
             if dpi >= 96 and self._last_dpi >= 96 and dpi != self._last_dpi:
@@ -1810,9 +1858,12 @@ class WindowsOverlayApp:
                     self._side_crop = max(4, min(36, int(round(self._side_crop * ratio))))
                     self._bot_crop = max(4, min(36, int(round(self._bot_crop * ratio))))
                     self._top_crop = max(16, min(140, int(round(self._top_crop * ratio))))
+                self._style_dirty = False
                 self._apply_window_style()
             elif dpi >= 96 and self._last_dpi <= 0:
                 self._last_dpi = dpi
+            else:
+                self._flush_dirty_style()
         except Exception:
             pass
 
@@ -1822,6 +1873,7 @@ class WindowsOverlayApp:
         AND self-heal if Chromium/Win11 drops TOPMOST or buries the overlay."""
         own_pid = os.getpid()
         tick_n = 0
+        hwnd_missing_since = 0.0
         while not self._stop_ev.wait(0.22):
             try:
                 tick_n += 1
@@ -1833,17 +1885,35 @@ class WindowsOverlayApp:
                         self._quit(self._tray)
                         return
                 if not self.hwnd or not win32gui.IsWindow(self.hwnd):
+                    rebound = None
                     if (self.proc is not None and self.proc.poll() is None) or self._any_overlay_profile_edge_alive():
                         rebound = self._find_overlay_hwnd(timeout_sec=0.5)
                         if rebound:
                             self.hwnd = rebound
+                            hwnd_missing_since = 0.0
                             rebound_dpi = _get_dpi_for_window(rebound)
                             if rebound_dpi >= 96:
                                 self._last_dpi = rebound_dpi
                             self._apply_window_style(reassert_show=True)
+                    if not rebound:
+                        now_m = time.monotonic()
+                        if hwnd_missing_since <= 0.0:
+                            hwnd_missing_since = now_m
+                        elif (now_m - hwnd_missing_since) >= 6.0:
+                            # Browser window closed while only a lingering crashpad/utility process stayed open -> quit cleanly!
+                            self._quit(self._tray)
+                            return
                     continue
+                hwnd_missing_since = 0.0
                 # Pause visibility/monitor checks cleanly while Windows Lock Screen (Win+L) or UAC Secure Desktop is active
-                if not _is_input_desktop_accessible() or _is_fullscreen_app_active():
+                if not _is_input_desktop_accessible():
+                    self._desktop_was_locked = True
+                    continue
+                if self._desktop_was_locked:
+                    self._desktop_was_locked = False
+                    if self._is_visible and not self._in_transition:
+                        self._apply_window_style(reassert_show=True)
+                if _is_fullscreen_app_active():
                     continue
                 if tick_n % 9 == 0:
                     self._ensure_on_visible_monitor_and_dpi()
@@ -2119,6 +2189,7 @@ class WindowsOverlayApp:
                     ctypes.windll.winmm.timeEndPeriod(1)
                 except Exception:
                     pass
+            self._flush_dirty_style()
 
     def _transition_window_to(
         self,
@@ -2238,6 +2309,7 @@ class WindowsOverlayApp:
                     ctypes.windll.winmm.timeEndPeriod(1)
                 except Exception:
                     pass
+            self._flush_dirty_style()
 
     def _bounce_window_to(
         self,
@@ -2272,10 +2344,20 @@ class WindowsOverlayApp:
         else:
             wl, wt, wr, wb = work_rect
 
-        min_x = wl - self._side_crop
-        max_x = max(min_x, wr - win_w + self._side_crop)
-        min_y = wt - self._top_crop
-        max_y = max(min_y, wb - win_h + self._bot_crop)
+        vis_w = max(160, win_w - self._side_crop * 2)
+        vis_h = max(160, win_h - self._top_crop - self._bot_crop)
+        # Match blank_finder._generate_dodge_candidates() transparent chroma-margin tuck ONLY during Smart Dodge
+        # AND strictly bounded by spare monitor room so oversized windows NEVER tuck off-screen or invent vertical headroom!
+        if require_dodge:
+            inset_x = min(int(vis_w * 0.11), max(0, (wr - wl - vis_w) // 2))
+            inset_y = min(int(vis_h * 0.065), max(0, (wb - wt - vis_h) // 2))
+        else:
+            inset_x = 0
+            inset_y = 0
+        min_x = wl - self._side_crop - inset_x
+        max_x = max(min_x, wr - win_w + self._side_crop + inset_x)
+        min_y = wt - self._top_crop - inset_y
+        max_y = max(min_y, wb - win_h + self._bot_crop + inset_y)
 
         tx = max(min_x, min(max_x, int(tx)))
         ty = max(min_y, min(max_y, int(ty)))
@@ -2427,6 +2509,7 @@ class WindowsOverlayApp:
                     ctypes.windll.winmm.timeEndPeriod(1)
                 except Exception:
                     pass
+            self._flush_dirty_style()
 
     def _dodge_cursor_loop(self) -> None:
         """Playfully bounces IdleCrews like a lively rubber mochi ball away from cursor (Hold Shift to catch!)."""
@@ -2485,7 +2568,6 @@ class WindowsOverlayApp:
                                     completed=moved_ok,
                                 )
                             self._reset_baselines()
-                            self._parked_luma = None
                             self._last_dodge_at = time.time()
                             self._refresh_surface_luma_async(delay=0.35)
                 else:
@@ -2622,13 +2704,13 @@ class WindowsOverlayApp:
                         )
                         home_spot = None
                     if home_spot is not None:
-                        self._blank_tracker.record_move(vis, now)
                         old_sides_ret = self._parked_side_baselines
                         new_w = (home_spot.width + self._side_crop * 2) if self.auto_fit_size else None
                         new_h = (home_spot.height + self._top_crop + self._bot_crop) if self.auto_fit_size else None
                         tx = home_spot.x - self._side_crop
                         ty = home_spot.y - self._top_crop
                         if self._transition_window_to(tx, ty, new_w=new_w, new_h=new_h, require_dodge=False):
+                            self._blank_tracker.record_move(vis, now)
                             dwell_sec = round(max(0.0, now - self._last_relocate_at), 1) if self._last_relocate_at > 0 else 0.0
                             move_dist = round(
                                 math.hypot(
@@ -2860,7 +2942,6 @@ class WindowsOverlayApp:
                             trace["t2_pocket"] = "picked" if spot is not None else "none"
 
                     if spot is not None:
-                        self._blank_tracker.record_move(vis, now)
                         old_base = self._parked_ring_baseline
                         old_sides = self._parked_side_baselines
                         apply_resize = self.auto_fit_size and move_kind != "local_nudge"
@@ -2869,6 +2950,7 @@ class WindowsOverlayApp:
                         tx = spot.x - self._side_crop
                         ty = spot.y - self._top_crop
                         if self._transition_window_to(tx, ty, new_w=new_w, new_h=new_h, require_dodge=False):
+                            self._blank_tracker.record_move(vis, now)
                             self._parked_luma = spot.mean_luma
                             self._reset_baselines()
                             self._parked_proven = True
@@ -3329,6 +3411,30 @@ class WindowsOverlayApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _install_tray_session_handlers(self, icon: Any) -> None:
+        """Allow Windows Restart Manager / Inno Setup / logoff to close IdleCrews cleanly instead of pystray vetoing WM_QUERYENDSESSION."""
+        handlers = getattr(icon, "_message_handlers", None)
+        if not isinstance(handlers, dict):
+            return
+
+        def _on_query_end_session(_w_param: Any, _l_param: Any) -> int:
+            return 1  # TRUE: allow session end / Restart Manager shutdown
+
+        def _on_end_session(w_param: Any, _l_param: Any) -> int:
+            if w_param:
+                t = threading.Thread(target=self._quit, args=(icon,), daemon=True)
+                t.start()
+                t.join(timeout=1.5)
+            return 0
+
+        def _on_close(_w_param: Any, _l_param: Any) -> int:
+            threading.Thread(target=self._quit, args=(icon,), daemon=True).start()
+            return 0
+
+        handlers[0x0011] = _on_query_end_session  # WM_QUERYENDSESSION
+        handlers[0x0016] = _on_end_session        # WM_ENDSESSION
+        handlers[0x0010] = _on_close              # WM_CLOSE
+
     def _bind_server_with_fallback(self) -> bool:
         """Bind HTTP server on self.port (with drain retries), or fall back cleanly to port+1..port+8."""
         base_port = int(self.port)
@@ -3339,7 +3445,7 @@ class WindowsOverlayApp:
             except OSError:
                 if attempt < 3:
                     time.sleep(0.35)
-        for cand_port in range(base_port + 1, base_port + 9):
+        for cand_port in range(base_port + 1, min(65536, base_port + 9)):
             try:
                 self.port = cand_port
                 self.server.port = cand_port
@@ -3347,6 +3453,8 @@ class WindowsOverlayApp:
                 return True
             except OSError:
                 continue
+        self.port = base_port
+        self.server.port = base_port
         return False
 
     def run(self) -> int:
@@ -3361,8 +3469,8 @@ class WindowsOverlayApp:
                 self.server._shutdown_cb = self.request_graceful_shutdown
                 if not self._bind_server_with_fallback():
                     try:
-                        p0 = max(1, int(self.port) - 8)
-                        p1 = int(self.port)
+                        p0 = int(self.port)
+                        p1 = min(65535, p0 + 8)
                         ctypes.windll.user32.MessageBoxW(
                             0,
                             self._t("port_in_use_msg").format(p0=p0, p1=p1),
@@ -3381,6 +3489,7 @@ class WindowsOverlayApp:
                     pystray.MenuItem(lambda _: self._tm("exit"), self._quit),
                 )
                 self._tray = pystray.Icon("IdleCrews", _make_tray_icon(False), self._t("tooltip"), fallback_menu)
+                self._install_tray_session_handlers(self._tray)
                 if not self._stop_ev.is_set():
                     self._tray.run(setup=lambda icon: setattr(icon, "visible", True))
                 return 0
@@ -3388,8 +3497,8 @@ class WindowsOverlayApp:
             # Bind local HTTP server with brief drain retry + automatic fallback ports if another server holds 47821
             if not self._bind_server_with_fallback():
                 try:
-                    p0 = max(1, int(self.port) - 8)
-                    p1 = int(self.port)
+                    p0 = int(self.port)
+                    p1 = min(65535, p0 + 8)
                     ctypes.windll.user32.MessageBoxW(
                         0,
                         self._t("port_in_use_msg").format(p0=p0, p1=p1),
@@ -3442,16 +3551,25 @@ class WindowsOverlayApp:
                     )
                 if spot is not None:
                     if self.auto_fit_size:
-                        # Clamp startup size against the ACTUAL monitor hosting `spot` (not primary monitor!)
+                        # Clamp startup size against the ACTUAL monitor & DPI hosting `spot` (not primary monitor!)
                         mon_w, mon_h = scr_w, scr_h
+                        spot_dpr = 1.0
                         try:
                             hmon = win32api.MonitorFromPoint((spot.x + spot.width // 2, spot.y + spot.height // 2), win32con.MONITOR_DEFAULTTONEAREST)
                             ml, mt, mr, mb = win32api.GetMonitorInfo(hmon)["Work"]
                             mon_w, mon_h = max(480, mr - ml), max(360, mb - mt)
+                            dx_u = ctypes.c_uint(96)
+                            dy_u = ctypes.c_uint(96)
+                            if ctypes.windll.shcore.GetDpiForMonitor(ctypes.c_void_p(int(hmon)), 0, ctypes.byref(dx_u), ctypes.byref(dy_u)) == 0 and dx_u.value >= 96:
+                                spot_dpr = max(1.0, min(3.0, dx_u.value / 96.0))
                         except Exception:
                             pass
-                        self.width = max(360, min(1360, min(int(mon_w * 0.92), spot.width + self._side_crop * 2)))
-                        self.height = max(280, min(1100, min(int(mon_h * 0.92), spot.height + self._top_crop + self._bot_crop)))
+                        s_min_w = max(360, int(round(360 * spot_dpr)))
+                        s_min_h = max(280, int(round(280 * spot_dpr)))
+                        s_max_w = min(int(round(1360 * max(1.0, min(1.5, spot_dpr)))), max(s_min_w, int(mon_w * 0.92)))
+                        s_max_h = min(int(round(1100 * max(1.0, min(1.5, spot_dpr)))), max(s_min_h, int(mon_h * 0.92)))
+                        self.width = max(s_min_w, min(s_max_w, spot.width + self._side_crop * 2))
+                        self.height = max(s_min_h, min(s_max_h, spot.height + self._top_crop + self._bot_crop))
                     init_x = spot.x - self._side_crop
                     init_y = spot.y - self._top_crop
                     self._parked_luma = spot.mean_luma
@@ -3517,6 +3635,7 @@ class WindowsOverlayApp:
                 "--disable-session-crashed-bubble",
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-background-mode",
                 "--disable-background-networking",
                 "--disable-component-update",
                 "--disable-sync",
@@ -3553,16 +3672,18 @@ class WindowsOverlayApp:
                             self.proc.wait(timeout=1.5)
                     except Exception:
                         pass
+                    self._kill_overlay_profile_edge_procs()
                     time.sleep(1.0)
 
             if self.hwnd:
+                self._bound_at_mono = time.monotonic()
+                # Move to the target monitor FIRST so _get_dpi_for_window & _resize_window see the true target monitor DPI!
+                self._move_window(init_x, init_y, save=False)
                 try:
                     self._last_dpi = _get_dpi_for_window(self.hwnd) or 96
                 except Exception:
                     self._last_dpi = 96
-                self._bound_at_mono = time.monotonic()
                 self._resize_window(self.width, self.height, save=False)
-                self._move_window(init_x, init_y, save=False)
                 # Force one clean Win11 SW_HIDE -> style -> atomic TOPMOST show cycle immediately at bind time!
                 self._apply_window_style(reassert_show=True)
                 self._log_autoblank("overlay_hwnd_bound", **self._collect_win_diag())
@@ -3666,6 +3787,7 @@ class WindowsOverlayApp:
                 pystray.MenuItem(lambda _: self._tm("exit"), self._quit),
             )
             self._tray = pystray.Icon("IdleCrews", _make_tray_icon(self.click_through), self._t("tooltip"), menu)
+            self._install_tray_session_handlers(self._tray)
 
             def _setup_tray(icon) -> None:
                 # Runs strictly AFTER pystray sets _running = True -> eliminates startup zombie pythonw race!
