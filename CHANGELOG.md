@@ -2,6 +2,18 @@
 
 All notable changes to **IdleCrews** are documented in this file.
 
+## [1.0.1] - 2026-12-08
+
+### Added
+- **Standalone Windows `.exe` & Per-User Installer:** Automated GitHub Actions release pipeline (`release.yml`) producing zero-Python `IdleCrews-v*-windows-setup.exe` (no Admin UAC required) and `IdleCrews-v*-windows-portable.zip` with `SHA256SUMS.txt` and SignPath Foundation signing hook.
+- **Zero-Backend Interactive Web Demo:** Live GitHub Pages demo (`https://gadzillachannel.github.io/IdleCrews/`) with favicon, social preview card (`og:image`), all 7 interactive Demo buttons, 5-language support, and mobile layout.
+- **Real Antigravity Project Grouping:** `sync_titles.py` now persists official `metadata.projectId` to `config/session_projects_cache.json` so `outside-of-project` chats stand independently instead of merging onto mentioned project pads, while sibling conversations sharing a real project UUID cluster accurately.
+
+### Fixed
+- **Antigravity Title Sync Timeout & Chunked Parser:** Raised detached `sync_titles.py` timeout from `1.5s` to `15s` with proper HTTP/1.1 chunk-frame completion detection so large conversation lists sync reliably.
+- **Frozen Windows `--preview` Mode Exit:** Added a lightweight System Tray icon (`Open IdleCrews in Browser` / `Exit IdleCrews`) when running `IdleCrews.exe --preview` so closing the browser tab never leaves an unkillable background process.
+- **Cross-Platform Path & Launcher Fixes:** Normalized Windows `\` paths in Claude Code / Codex CLI adapters on macOS/Linux, fixed shared browser profile tail-bleed in `antigravity.py`, preserved user `PATH` priority in `Start_Mac.command`, and documented `VK_SHIFT` accurately in `SECURITY.md`.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

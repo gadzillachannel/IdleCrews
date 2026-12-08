@@ -131,6 +131,42 @@ class AntigravityProjectsTests(unittest.TestCase):
             self.assertEqual(projects["conv-1"], "outside-of-project")
             self.assertEqual(projects["conv-2"], "uuid-ic")
 
+    def test_chunked_complete_parser_ignores_header_zero_and_handles_extensions(self) -> None:
+        # Packet 1: headers end with "max-age=0\r\n\r\n" and ZERO body yet -> MUST be False!
+        hdr = bytearray(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nCache-Control: max-age=0\r\n\r\n")
+        body_start = len(hdr)
+        self.assertFalse(sync_titles_mod._is_chunked_complete(hdr, body_start))
+        # Partial chunk containing "0\r\n\r\n" inside payload -> MUST be False!
+        hdr.extend(b"a\r\n123450\r\n\r\n")
+        self.assertFalse(sync_titles_mod._is_chunked_complete(hdr, body_start))
+        # Proper final chunk with extension + trailer -> True!
+        full = bytearray(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0;ext=1\r\nX-Tr: ok\r\n\r\n")
+        self.assertTrue(sync_titles_mod._is_chunked_complete(full, full.find(b"\r\n\r\n") + 4))
+
+    def test_tail_delimiter_prevents_shared_profile_bleed_into_real_project(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            brain = root / "brain"
+            cfg = root / "config"
+            cfg.mkdir(parents=True)
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            cid = "55555555-5555-5555-5555-555555555555"
+            self._write_transcript(brain, cid, [
+                {
+                    "type": "GENERIC",
+                    "created_at": now_iso,
+                    "content": r"Read D:\Projects\IdleCrews\src\app.py and D:\Projects\Agent\chrome_mcp_profile",
+                }
+            ])
+            pf = PrivacyFilter(config_path=cfg / "privacy.json")
+            pf.set_mode("safe")
+            with mock.patch("idlecrews.adapters.antigravity.get_config_dir", return_value=cfg), \
+                 mock.patch("idlecrews.adapters.antigravity.get_logs_dir", return_value=root / "logs"):
+                ad = AntigravityAdapter(privacy=pf, brain_dir=brain)
+                crews, _ = ad.poll()
+            self.assertEqual(len(crews), 1)
+            self.assertEqual(crews[0].project, "IdleCrews")
+
 
 if __name__ == "__main__":
     unittest.main()

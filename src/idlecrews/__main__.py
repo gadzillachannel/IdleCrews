@@ -217,15 +217,56 @@ def main(argv=None) -> int:
         chosen_port = cand_port
         url = _format_browser_url(bind_host, chosen_port)
 
+        preview_tray = None
+
+        def _start_preview_tray_if_frozen() -> None:
+            nonlocal preview_tray
+            if not (is_frozen() and sys.platform == "win32" and args.preview):
+                return
+            try:
+                from PIL import Image, ImageDraw
+                import pystray
+
+                img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+                d = ImageDraw.Draw(img)
+                d.ellipse((4, 4, 60, 60), fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=4)
+                d.ellipse((20, 20, 44, 44), fill=(56, 189, 248, 255))
+
+                def _open_ui(_icon=None, _item=None):
+                    _open_browser_safe(url)
+
+                def _quit_preview(icon=None, _item=None):
+                    try:
+                        if icon is not None:
+                            icon.stop()
+                    except Exception:
+                        pass
+                    threading.Thread(target=cand_srv.stop, daemon=True).start()
+
+                menu = pystray.Menu(
+                    pystray.MenuItem("Open IdleCrews in Browser", _open_ui, default=True),
+                    pystray.MenuItem("Exit IdleCrews", _quit_preview),
+                )
+                preview_tray = pystray.Icon("IdleCrewsPreview", img, f"IdleCrews Preview ({chosen_port})", menu)
+                threading.Thread(target=preview_tray.run, name="idlecrews-preview-tray", daemon=True).start()
+            except Exception:
+                preview_tray = None
+
         def _on_bound() -> None:
             _safe_print(f"IdleCrews running at {url} (mode={cand_srv.engine.mode}, 0 AI tokens)")
             _safe_print("Press Ctrl+C to stop.")
+            _start_preview_tray_if_frozen()
             if not args.no_browser and not is_headless_linux and not is_ssh:
                 t = threading.Timer(0.3, lambda: _open_browser_safe(url))
                 t.daemon = True
                 t.start()
 
         def _handle_sigterm(_signum, _frame) -> None:
+            if preview_tray is not None:
+                try:
+                    preview_tray.stop()
+                except Exception:
+                    pass
             threading.Thread(target=cand_srv.stop, daemon=True).start()
 
         if hasattr(signal, "SIGTERM"):
@@ -250,6 +291,12 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             _safe_print("\nIdleCrews stopped.")
             return 0
+        finally:
+            if preview_tray is not None:
+                try:
+                    preview_tray.stop()
+                except Exception:
+                    pass
 
     _safe_print(
         f"Could not bind {bind_host}:{args.port}-{chosen_port} ({last_err}). Close conflicting apps and try again.",

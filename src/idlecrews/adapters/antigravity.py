@@ -477,8 +477,12 @@ class AntigravityAdapter(AgentAdapter):
                     datap = json.loads(raw_p)
                     if isinstance(datap, dict):
                         with self._titles_lock:
-                            self._session_projects.update({str(k): str(v) for k, v in datap.items() if v})
+                            self._session_projects = {str(k): str(v) for k, v in datap.items() if v}
                     self._projects_cache_mtime = mtp
+            elif self._projects_cache_mtime != -1.0:
+                with self._titles_lock:
+                    self._session_projects = {}
+                self._projects_cache_mtime = -1.0
         except Exception:
             pass
 
@@ -596,8 +600,9 @@ class AntigravityAdapter(AgentAdapter):
             return
         for m in PROJ_PATH_RE.finditer(text):
             raw_proj = m.group(1)
-            # Ignore shared browser/tool profile paths (e.g. Projects\Agent\chrome_mcp_profile)
-            tail = text[m.end() : m.end() + 64]
+            # Only inspect the subpath of THIS matched path (stop at whitespace/quote/delimiter so later paths don't bleed!)
+            tail_raw = text[m.end() : m.end() + 80]
+            tail = re.split(r'[\s"\'<>|`)\]]', tail_raw, maxsplit=1)[0]
             if _SHARED_TOOL_SUBPATH_RE.search(tail):
                 continue
             proj = raw_proj.strip().rstrip(".,;:)]}")
@@ -1453,6 +1458,23 @@ class AntigravityAdapter(AgentAdapter):
         # Authoritative live-child map: ANY actively working subagent keeps its parent captain supervising
         # (even if resumed via send_message OR running > 10 minutes like long Browser/Research runs!)
         live_children_by_parent: Dict[str, List[_SessionTrack]] = {}
+        # Hoist real Antigravity projectId -> consensus workspace-name aggregation once per poll()
+        with self._titles_lock:
+            proj_map_snap = dict(self._session_projects)
+        pid_consensus: Dict[str, str] = {}
+        if proj_map_snap:
+            pid_buckets: Dict[str, Counter] = {}
+            for t_other in self._tracks.values():
+                o_pid = proj_map_snap.get(t_other.session_id, "")
+                if not o_pid and t_other.parent_id:
+                    o_pid = proj_map_snap.get(t_other.parent_id, "")
+                if o_pid and o_pid.lower() not in _NON_PROJECT_IDS and t_other.project_votes:
+                    b = pid_buckets.setdefault(o_pid, Counter())
+                    b.update(t_other.project_votes)
+            for pid_k, cnt in pid_buckets.items():
+                if cnt:
+                    pid_consensus[pid_k] = str(cnt.most_common(1)[0][0])
+
         for cid in active_ids:
             ctr = self._tracks[cid]
             if (
@@ -1465,6 +1487,23 @@ class AntigravityAdapter(AgentAdapter):
                 live_children_by_parent.setdefault(ctr.parent_id, []).append(ctr)
 
         crews: List[CrewMember] = []
+        # Hoist real Antigravity projectId -> consensus workspace-name aggregation once per poll()
+        with self._titles_lock:
+            proj_map_snap = dict(self._session_projects)
+        pid_consensus: Dict[str, str] = {}
+        if proj_map_snap:
+            pid_buckets: Dict[str, Counter] = {}
+            for t_other in self._tracks.values():
+                o_pid = proj_map_snap.get(t_other.session_id, "")
+                if not o_pid and t_other.parent_id:
+                    o_pid = proj_map_snap.get(t_other.parent_id, "")
+                if o_pid and o_pid.lower() not in _NON_PROJECT_IDS and t_other.project_votes:
+                    b = pid_buckets.setdefault(o_pid, Counter())
+                    b.update(t_other.project_votes)
+            for pid_k, cnt in pid_buckets.items():
+                if cnt:
+                    pid_consensus[pid_k] = str(cnt.most_common(1)[0][0])
+
         for cid in active_ids:
             track = self._tracks[cid]
             live_children = live_children_by_parent.get(cid) or []
@@ -1581,25 +1620,15 @@ class AntigravityAdapter(AgentAdapter):
             if track.is_subagent and zone == "ready" and activity != "waiting" and age > self.subagent_retire_seconds:
                 continue
 
-            # Build real Antigravity projectId -> consensus workspace-name map across all tracked sessions
-            with self._titles_lock:
-                api_pid = self._session_projects.get(track.session_id, "")
-                if not api_pid and track.parent_id:
-                    api_pid = self._session_projects.get(track.parent_id, "")
-                proj_map_snap = dict(self._session_projects)
+            api_pid = proj_map_snap.get(track.session_id, "")
+            if not api_pid and track.parent_id:
+                api_pid = proj_map_snap.get(track.parent_id, "")
 
             if api_pid.lower() in _NON_PROJECT_IDS:
                 # Explicitly confirmed outside any project workspace -> standalone crew, NEVER lumped into another project!
                 raw_proj = ""
             elif api_pid:
-                pid_votes: Counter = Counter()
-                for t_other in self._tracks.values():
-                    o_pid = proj_map_snap.get(t_other.session_id, "")
-                    if not o_pid and t_other.parent_id:
-                        o_pid = proj_map_snap.get(t_other.parent_id, "")
-                    if o_pid == api_pid:
-                        pid_votes.update(t_other.project_votes)
-                raw_proj = str(pid_votes.most_common(1)[0][0]) if pid_votes else track.inferred_project()
+                raw_proj = pid_consensus.get(api_pid) or track.inferred_project()
             else:
                 raw_proj = track.inferred_project()
                 if not raw_proj and track.parent_id and track.parent_id in self._tracks:

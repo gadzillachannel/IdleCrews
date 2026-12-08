@@ -22,7 +22,7 @@ On Windows, the optional native overlay (`src/idlecrews/overlay_win.py` and `src
 
 | Win32 API | Purpose | What It NEVER Does |
 | --- | --- | --- |
-| `GetAsyncKeyState` (`VK_LBUTTON` / `VK_RBUTTON` / `VK_MBUTTON` only) | Detect active mouse drag/click so Dodge Mouse stays out of your way | **Never** reads keyboard keys or logs keystrokes |
+| `GetAsyncKeyState` (`VK_LBUTTON` / `VK_RBUTTON` / `VK_MBUTTON` + `VK_SHIFT` only) | Detect active mouse drag/click or held `Shift` key so you can catch/pause Dodge Mouse | **Never** reads typing keys (`A–Z`, `0–9`, symbols) or logs keystrokes |
 | `GetCursorPos` | Read cursor coordinates for Smart Dodge Mouse & drag handling | Never records or transmits pointer history |
 | `EnumWindows` / `GetWindowRect` / `GetWindowText` | Locate open AI IDE / Local AI window bounds for docking and focus | Never injects into or modifies other apps |
 | `BitBlt` (strictly **opt-in**, off by default) | Read a low-res grayscale thumbnail in RAM (~5 ms) to find calm blank space & auto-match light/dark theme | Never saves screenshots to disk or sends data over the network |

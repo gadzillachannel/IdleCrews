@@ -1,5 +1,7 @@
 # IdleCrews (คู่มือภาษาไทย)
 
+> **▶ [ลองเล่น Live Interactive Web Demo บนเว็บทันที (ไม่ต้องโหลด!)](https://gadzillachannel.github.io/IdleCrews/)** &nbsp;·&nbsp; **⬇ [ดาวน์โหลดตัวติดตั้ง Windows 1 คลิก / Source ZIP (GitHub Releases)](https://github.com/gadzillachannel/IdleCrews/releases/latest)**
+>
 > 🇬🇧 **English version:** See **[README.md](README.md)**
 
 เพื่อนร่วมโต๊ะ 3D จิ๋วสำหรับคนใช้ AI Coding และสายรัน Local GPU AI — **ไม่เผา AI Token แม้แต่โทเคนเดียว (0 AI Tokens)**, **~0 MB App VRAM ในโหมด Windows Overlay**, และเปิดเล่นโหมดเดโมบนหน้าจอได้ทันที!
@@ -18,8 +20,8 @@
 ## วิธีติดตั้งและเริ่มเล่นใน 3 ขั้นตอน
 
 ### 1. เลือกวิธีติดตั้งที่สะดวกที่สุด
-- **วิธีที่ง่ายที่สุด (Windows Standalone — ไม่ต้องลง Python):** โหลดไฟล์ `IdleCrews-v*-windows-setup.exe` หรือ `IdleCrews-v*-windows-portable.zip` จากหน้า GitHub Releases แล้วดับเบิลคลิก **`IdleCrews.exe`** ได้เลย
-- **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ต้องมี **Python 3.8 ขึ้นไป** ดาวน์โหลดได้ที่ [python.org/downloads](https://www.python.org/downloads/) (ตอนติดตั้งบน Windows อย่าลืมติ๊ก `"Add python.exe to PATH"` — หากยังไม่มี Python ตัว `Start_Overlay.bat` จะช่วยเปิดหน้าดาวน์โหลดให้ทันที)
+- **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin)*
+- **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.8 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)
 > **สำคัญมาก:** ห้ามดับเบิลคลิกไฟล์ `.bat` ข้างในไฟล์ `.zip` โดยตรง! ให้คลิกขวาที่ไฟล์ ZIP แล้วกด **Extract All... (แตกไฟล์ทั้งหมด)** ลงโฟลเดอร์ปกติก่อน
@@ -29,7 +31,7 @@
   2. หาก Windows ขึ้นจอสีฟ้า *"Windows protected your PC"* ให้กด **More info → Run anyway** (โค้ดเปิดเผย 100% สามารถตรวจทุกบรรทัดและเทียบค่า `SHA256SUMS.txt` ได้)
   3. เปิดครั้งแรกจะติดตั้งส่วนเสริมในโฟลเดอร์แยกอัตโนมัติ (~15–30 วินาที ครั้งต่อไปเปิดทันที)
 - **Windows (โหมดดูผ่านเบราว์เซอร์ ไม่ต้องติดตั้งเสริม):** ดับเบิลคลิก **`Start_Preview.bat`**
-- **macOS:** ดับเบิลคลิก **`Start_Mac.command`** (หาก macOS Gatekeeper บล็อกครั้งแรก ให้คลิกขวา → **Open** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)
+- **macOS:** ดับเบิลคลิก **`Start_Mac.command`** (หาก macOS Gatekeeper บล็อกครั้งแรก บน macOS 15 Sequoia+ ไปที่ **System Settings → Privacy & Security → Open Anyway** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)
 - **Linux:** รัน `chmod +x Start_Linux.sh && ./Start_Linux.sh`
 
 ### 3. ลองเล่นทันที (แม้ยังไม่ได้เปิดแอป AI!)

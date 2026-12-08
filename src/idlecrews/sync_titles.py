@@ -49,7 +49,6 @@ def _resolve_data_root() -> str:
 
 _DATA_ROOT = _resolve_data_root()
 _CACHE_PATH = os.path.join(_DATA_ROOT, "config", "session_titles_cache.json")
-_PROJECTS_CACHE_PATH = os.path.join(_DATA_ROOT, "config", "session_projects_cache.json")
 _OVERLAY_CFG_PATH = os.path.join(_DATA_ROOT, "config", "overlay.json")
 _STAMP_PATH = os.path.join(_DATA_ROOT, "logs", ".titles_sync.stamp")
 _ACTIVE_PATH = os.path.join(_DATA_ROOT, "logs", ".idlecrews_active")
@@ -573,6 +572,33 @@ def _is_throttled(throttle_sec: float, stamp_path: str, now: float) -> bool:
         return False
 
 
+def _is_chunked_complete(buf: bytearray, body_start: int) -> bool:
+    """Walk HTTP/1.1 chunked frames starting at body_start; True only after 0-chunk + trailers terminate."""
+    i = body_start
+    n = len(buf)
+    while True:
+        eol = buf.find(b"\r\n", i)
+        if eol < 0:
+            return False
+        size_tok = buf[i:eol].split(b";", 1)[0].strip()
+        try:
+            sz = int(size_tok, 16)
+        except ValueError:
+            return False
+        if sz < 0:
+            return False
+        i = eol + 2
+        if sz == 0:
+            # Immediate CRLF (no trailers) OR trailers terminated by CRLFCRLF
+            if i + 2 <= n and buf[i : i + 2] == b"\r\n":
+                return True
+            end_tr = buf.find(b"\r\n\r\n", i)
+            return end_tr >= 0
+        if i + sz + 2 > n:
+            return False
+        i += sz + 2
+
+
 def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout: float = 15.0) -> bytes:
     import socket
 
@@ -660,7 +686,7 @@ def _http_post_json(addr: str, path: str, token: str, body_bytes: bytes, timeout
                     if header_end >= 0:
                         if content_len >= 0 and (len(acc) - header_end) >= content_len:
                             break
-                        if is_chunked and acc.endswith(b"0\r\n\r\n"):
+                        if is_chunked and _is_chunked_complete(acc, header_end):
                             break
                 chunks = [bytes(acc)]
             last_exc = None
@@ -972,7 +998,7 @@ def main() -> int:
 
     if is_worker:
         try:
-            sync_titles(throttle_sec=0.0, page_size=25)
+            sync_titles(throttle_sec=0.0, page_size=30)
         except Exception:
             pass
         return 0

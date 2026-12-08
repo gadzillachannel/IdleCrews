@@ -70,6 +70,8 @@ def build_web_demo(out_dir: Path) -> None:
         '  <meta name="description" content="IdleCrews — Interactive 3D mini-crew companion for AI coding sessions & local GPU workflows (0 AI tokens, free & open-source)." />\n'
         '  <meta property="og:title" content="IdleCrews — Live Interactive 3D Web Demo" />\n'
         '  <meta property="og:description" content="Try IdleCrews live in your browser (0 AI tokens). Free open-source companion for Claude Code, Cursor, Codex, Antigravity, ComfyUI & Ollama." />\n'
+        '  <meta property="og:image" content="https://gadzillachannel.github.io/IdleCrews/preview.png" />\n'
+        '  <meta name="twitter:card" content="summary_large_image" />\n'
         '  <title>'
     )
     html = html.replace("  <title>", meta_tags, 1)
@@ -78,6 +80,9 @@ def build_web_demo(out_dir: Path) -> None:
     ico_src = ROOT / "packaging" / "IdleCrews.ico"
     if ico_src.is_file():
         shutil.copy2(ico_src, out_dir / "favicon.ico")
+    hero_src = ROOT / "docs" / "assets" / "hero_demo_dark.png"
+    if hero_src.is_file():
+        shutil.copy2(hero_src, out_dir / "preview.png")
     # Disable Jekyll processing on GitHub Pages so files serve verbatim
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 

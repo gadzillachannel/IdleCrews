@@ -1,11 +1,14 @@
 # IdleCrews
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)](https://www.python.org/downloads/)
+[![Live Web Demo](https://img.shields.io/badge/Live%20Web%20Demo-Try%20Now-0EA5E9.svg)](https://gadzillachannel.github.io/IdleCrews/)
+[![Download Latest](https://img.shields.io/badge/Download-Latest%20Release-10B981.svg)](https://github.com/gadzillachannel/IdleCrews/releases/latest)
 [![Zero AI Tokens](https://img.shields.io/badge/AI%20Tokens-0%20Local%20Only-10B981.svg)](#privacy-security--win32-api-transparency)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20%E0%B9%84%E0%B8%97%E0%B8%A2%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E4%B8%AD%E6%96%87%20%7C%20%ED%95%9C%EA%B5%AD%EC%96%B4-38BDF8.svg)](README.th.md)
 
-> 🇹🇭 **ภาษาไทย:** อ่านคู่มือภาษาไทยแบบละเอียดได้ที่ **[README.th.md](README.th.md)** — แตกไฟล์ ZIP ให้เรียบร้อย แล้วดับเบิลคลิก **`Start_Overlay.bat`** (Windows) หรือ **`Start_Mac.command`** (macOS) กดปุ่ม **`▶ ลองโหมดเดโม`** เล่นได้ทันที!
+> **▶ [Try the Live Interactive 3D Web Demo (Browser — No Download)](https://gadzillachannel.github.io/IdleCrews/)** &nbsp;·&nbsp; **⬇ [Download 1-Click Windows Installer / Source ZIP](https://github.com/gadzillachannel/IdleCrews/releases/latest)**
+>
+> 🇹🇭 **ภาษาไทย:** **[ลองเล่นบนเว็บทันที (ไม่ต้องโหลด)](https://gadzillachannel.github.io/IdleCrews/)** · **[ดาวน์โหลดตัวติดตั้ง Windows 1 คลิก](https://github.com/gadzillachannel/IdleCrews/releases/latest)** · อ่านคู่มือภาษาไทยฉบับเต็มได้ที่ **[README.th.md](README.th.md)**
 
 Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** for AI coding sessions, subagents, local GPU AI servers, and multi-agent workflows.
 
@@ -24,55 +27,30 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 
 ---
 
-## Requirements
-
-- **Python 3.8+** ([Download Python](https://www.python.org/downloads/) — on Windows, check **"Add python.exe to PATH"**).
-- **Core / Web Preview (Windows, macOS, Linux):** Zero third-party packages required (pure Python standard library).
-- **Windows Frameless Overlay Mode (optional):** `Start_Overlay.bat` automatically creates an isolated virtual environment under `%LOCALAPPDATA%\IdleCrews\.venv` on first run and installs `requirements.txt` (`psutil`, `Pillow`, `pystray`, `pywin32`), falling back gracefully to Web Preview if offline.
-
----
-
 ## Quick Start
 
-### Windows (10 / 11)
-> **Important:** Right-click the downloaded `.zip` and choose **Extract All...** first before running `.bat` scripts!
+### Option A — Windows 1-Click Standalone Installer (No Python Required — Recommended!)
+1. Download **`IdleCrews-v*-windows-setup.exe`** (or **`IdleCrews-v*-windows-portable.zip`**) from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)**.
+2. Run the installer (installs per-user into `%LOCALAPPDATA%\Programs\IdleCrews` — **no Administrator UAC prompt needed**).
+3. Launch **IdleCrews** from Start Menu (transparent overlay + system tray) or **IdleCrews (Demo Browser Preview)**!
+   - *Windows SmartScreen note:* Because open-source community builds are unsigned until SignPath Foundation onboarding completes, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway** (100% open-source GPL-3.0, built transparently on GitHub Actions with `SHA256SUMS.txt`).
 
-1. **Frameless Transparent Desktop Overlay + System Tray (Recommended):**
-   Double-click **`Start_Overlay.bat`**.
-   - First launch automatically sets up its private `.venv` in `%LOCALAPPDATA%\IdleCrews\.venv` (~15–30 seconds once; instant thereafter).
-   - *Windows SmartScreen note:* Because `.bat` files from GitHub ZIPs are unsigned, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway**, or inspect the plain-text script before running.
-2. **Zero-Install Browser Preview & Telemetry Studio:**
-   Double-click **`Start_Preview.bat`** (opens `http://127.0.0.1:47821/`).
-3. **Instant Demo Mode:**
-   If no AI session is active yet, click **`▶ Try Demo Mode`** (or switch language at the top of the welcome card), or run:
-   ```bat
-   Start_Preview.bat --mode demo
-   ```
+### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.8+)
+- Download **`IdleCrews-v*-source.zip`** from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** and extract it first (`Extract All...`).
+- **Windows:** Double-click **`Start_Overlay.bat`** (creates private `.venv` automatically) or **`Start_Preview.bat`** (zero-install browser preview).
+- **macOS (Intel & Apple Silicon):**
+  - Double-click **`Start_Mac.command`** (or in Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`).
+  - *macOS Gatekeeper note:* On macOS 15 Sequoia+, if blocked on first launch, open **System Settings → Privacy & Security → Open Anyway**, or run the `xattr` one-liner above.
+  - Or run directly: `PYTHONPATH=src python3 -m idlecrews --mode live`
+- **Linux (Desktop & Headless):**
+  - Run `chmod +x Start_Linux.sh && ./Start_Linux.sh` (prints the local URL automatically on headless/SSH servers).
+  - Or install editable via pip: `pip install -e . && idlecrews --mode live`
 
 ### 🇹🇭 เริ่มใช้งานด่วน (ภาษาไทย)
-1. แตกไฟล์ ZIP (`Extract All...`) ออกเป็นโฟลเดอร์ปกติก่อน (ห้ามกดรันข้างใน ZIP)
-2. ดับเบิลคลิก **`Start_Overlay.bat`** (Windows) หรือ **`Start_Mac.command`** (macOS) — หากขึ้นหน้าต่างสีฟ้าของ Windows SmartScreen ให้กด **More info → Run anyway**
-3. หากยังไม่ได้เปิดแอป AI อยู่ ให้กดเลือก **`ไทย`** ด้านบนการ์ด แล้วกด **`▶ ลองโหมดเดโม`** เพื่อดูน้องๆ 3D ทำงานและเดินคุยกันได้เลย!
-4. ต้องการปิดแอปบน Windows: คลิกขวาที่พื้นหลังน้องๆ → กดปุ่ม **`✕ ปิดแอป`** ด้านล่างเมนู หรือคลิกขวาไอคอนที่มุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) → **`ออกจาก IdleCrews`**
-5. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Cursor / ComfyUI / OBS): **[README.th.md](README.th.md)**
-
-### macOS (Intel & Apple Silicon)
-- Double-click **`Start_Mac.command`** (or in Terminal: `chmod +x Start_Mac.command && ./Start_Mac.command`).
-- *macOS Gatekeeper note:* If macOS blocks a downloaded `.command` file on first run, **Right-click → Open** (or run `xattr -d com.apple.quarantine Start_Mac.command`).
-- Or run directly:
-  ```bash
-  PYTHONPATH=src python3 -m idlecrews --mode live
-  ```
-
-### Linux (Desktop & Headless)
-- Run **`./Start_Linux.sh`** (or `chmod +x Start_Linux.sh && ./Start_Linux.sh`).
-- On headless/SSH machines without `DISPLAY`/`WAYLAND_DISPLAY`, IdleCrews prints the URL instead of launching a browser.
-- Or install editable via pip:
-  ```bash
-  pip install -e .
-  idlecrews --version
-  idlecrews --mode live
-  ```
+1. **อยากลองเล่นก่อนใน 2 วินาที (ไม่ต้องโหลด):** เปิด **[Live Web Demo](https://gadzillachannel.github.io/IdleCrews/)**
+2. **Windows (ง่ายสุด ไม่ต้องลง Python):** โหลด **`IdleCrews-v*-windows-setup.exe`** จาก **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งได้เลย *(หากขึ้นจอฟ้า SmartScreen กด **More info → Run anyway**)*
+3. **macOS / Linux:** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`Start_Mac.command`** หรือ **`./Start_Linux.sh`**
+4. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Cursor / ComfyUI / OBS): **[README.th.md](README.th.md)**
 
 ---
 

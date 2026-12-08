@@ -15,6 +15,7 @@ datas = [
     (str(REPO_ROOT / "examples" / "*.py"), "examples"),
     (str(REPO_ROOT / "examples" / "*.json"), "examples"),
     (str(REPO_ROOT / "examples" / "*.sh"), "examples"),
+    (str(REPO_ROOT / "examples" / "*.ps1"), "examples"),
     (str(REPO_ROOT / "LICENSE"), "."),
     (str(REPO_ROOT / "README.md"), "."),
     (str(REPO_ROOT / "README.th.md"), "."),

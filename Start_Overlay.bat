@@ -71,7 +71,7 @@ exit /b 0
 echo.
 echo ====================================================================
 echo  [IdleCrews] Please EXTRACT the ZIP folder first!
-echo  Right-click IdleCrews-v1.0.0.zip -^> Extract All...
+echo  Right-click IdleCrews-*.zip -^> Extract All...
 echo  Then open the extracted folder and double-click Start_Overlay.bat
 echo ====================================================================
 echo.
