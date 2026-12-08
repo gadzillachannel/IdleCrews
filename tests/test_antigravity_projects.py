@@ -498,6 +498,109 @@ class AntigravityProjectsTests(unittest.TestCase):
                 self.assertEqual(by_t5[cid_b].zone, "working")
                 self.assertTrue(any(p.kind == "ping" and p.to_id == cid_b for p in pulses_t5))
 
+    def test_live_annotations_pbtxt_and_sqlite_summaries_zero_cache(self) -> None:
+        import os
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_root = root / "antigravity"
+            brain = app_root / "brain"
+            ann_dir = app_root / "annotations"
+            cfg = root / "config"
+            proj_cfg = root / "gemini_projects"
+            ann_dir.mkdir(parents=True)
+            cfg.mkdir(parents=True)
+            proj_cfg.mkdir(parents=True)
+
+            t0 = time.time()
+            iso0 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
+
+            cid_renamed = "7e6c5a9d-6c2e-47f0-816c-604c69031e91"
+            cid_outside = "4050be9e-1111-2222-3333-444444444444"
+            cid_thai = "02d15c03-5555-6666-7777-888888888888"
+            cid_prompt = "0c191210-9999-aaaa-bbbb-cccccccccccc"
+            pid_lc = "6f626456-ad1b-4951-be91-a73776365d11"
+
+            # Transcripts intentionally mention another repo (Agent) and have focus_title to prove live metadata wins!
+            self._write_transcript(brain, cid_renamed, [
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Read D:\\Projects\\Agent\\foo.py</USER_REQUEST>"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": iso0,
+                    "content": "",
+                    "tool_calls": [{"name": "update_focus", "args": {"focus": "Reading recent discussions in Agent"}}],
+                },
+            ])
+            self._write_transcript(brain, cid_outside, [
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Name folder D:\\Projects\\LiveCoach</USER_REQUEST>"},
+            ])
+            self._write_transcript(brain, cid_thai, [
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>Thai chat</USER_REQUEST>"},
+            ])
+            self._write_transcript(brain, cid_prompt, [
+                {"type": "USER_INPUT", "created_at": iso0, "content": "<USER_REQUEST>War room</USER_REQUEST>"},
+            ])
+
+            # Stale cache files with OLD title and WRONG project — MUST be overridden by live local metadata!
+            (cfg / "session_titles_cache.json").write_text(json.dumps({cid_renamed: "Stale Old Title"}), encoding="utf-8")
+            (cfg / "session_projects_cache.json").write_text(json.dumps({cid_outside: pid_lc}), encoding="utf-8")
+
+            # Live annotations/<cid>.pbtxt (including Thai UTF-8 + escaped quote + octal UTF-8 test)
+            ann_renamed = ann_dir / f"{cid_renamed}.pbtxt"
+            ann_renamed.write_text('title:"AI Live Stream Assistant"  last_user_view_time:{seconds:1796734652}', encoding="utf-8")
+            (ann_dir / f"{cid_thai}.pbtxt").write_text('title:"ไอเดีย \\"Antigravity\\""  pinned:true', encoding="utf-8")
+
+            # Live conversation_summaries.db in WAL mode
+            db_path = app_root / "conversation_summaries.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', "
+                "preview TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', "
+                "workspace_uris TEXT NOT NULL DEFAULT '')"
+            )
+            conn.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                [
+                    (cid_renamed, "Old DB Title", "Old DB Title", pid_lc, '["file:///d%3A/Projects/LiveCoach"]'),
+                    (cid_outside, "", "Livecoach Folder Name", "outside-of-project", ""),
+                    (cid_thai, "ไอเดีย", "ไอเดีย", "outside-of-project", ""),
+                    (cid_prompt, "", "You are **4. Strategist** joining a huge prompt that exceeds seventy two chars easily", pid_lc, ""),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            pf = PrivacyFilter(config_path=cfg / "privacy.json")
+            pf.set_mode("full")
+            with mock.patch("idlecrews.adapters.antigravity.get_config_dir", return_value=cfg), \
+                 mock.patch("idlecrews.adapters.antigravity.get_logs_dir", return_value=root / "logs"):
+                ad = AntigravityAdapter(privacy=pf, brain_dir=brain, projects_config_dir=proj_cfg)
+                crews, _ = ad.poll(now=t0 + 2.0)
+                by_id = {c.id: c for c in crews}
+
+                # 1. annotations/<cid>.pbtxt beats BOTH stale cache AND focus_title; workspace_uris resolves "LiveCoach"!
+                self.assertEqual(by_id[cid_renamed].full_name, "AI Live Stream Assistant")
+                self.assertEqual(by_id[cid_renamed].project, "LiveCoach")
+                # 2. DB preview + outside-of-project beats stale session_projects_cache.json!
+                self.assertEqual(by_id[cid_outside].full_name, "Livecoach Folder Name")
+                self.assertEqual(by_id[cid_outside].project, "")
+                # 3. Thai UTF-8 + escaped quotes decoded cleanly from pbtxt (and PrivacyFilter strips quotes for pill display)
+                self.assertEqual(ad._read_annotation_title(app_root, cid_thai), 'ไอเดีย "Antigravity"')
+                self.assertEqual(by_id[cid_thai].full_name, "ไอเดีย Antigravity")
+                # 4. Raw "You are ..." prompt preview rejected cleanly (falls back to project/raw title, NOT prompt!)
+                self.assertNotIn("Strategist", by_id[cid_prompt].full_name)
+                # 5. Octal UTF-8 pbtxt decoder helper
+                self.assertEqual(ad._decode_pbtxt_string(r"\340\271\204\340\270\227\340\270\242"), "ไทย")
+
+                # 6. Live rename in annotations/<cid>.pbtxt updates IMMEDIATELY on next poll()!
+                ann_renamed.write_text('title:"LiveCoach Brainstorm"  last_user_view_time:{seconds:1796734999}', encoding="utf-8")
+                os.utime(ann_renamed, (t0 + 10.0, t0 + 10.0))
+                crews2, _ = ad.poll(now=t0 + 12.0)
+                self.assertEqual({c.id: c for c in crews2}[cid_renamed].full_name, "LiveCoach Brainstorm")
+
 
 if __name__ == "__main__":
     unittest.main()

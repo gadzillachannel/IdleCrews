@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -61,6 +62,7 @@ _SHARED_TOOL_SUBPATH_RE = re.compile(
 )
 _NON_PROJECT_IDS = frozenset({"outside-of-project", "none", "general", "default"})
 _SAFE_PID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,80}$")
+_PBTXT_TITLE_RE = re.compile(r'(?:^|\s)title\s*:\s*"((?:[^"\\]|\\.)*)"')
 _IGNORED_PROJ_NAMES = {
     "tmp", "temp", "scratch", "node_modules", ".git", "__pycache__",
     "dist", "build", "venv", ".venv", "bin", "obj", "out", "logs", "config",
@@ -300,6 +302,9 @@ class AntigravityAdapter(AgentAdapter):
             else (Path.home() / ".gemini" / "config" / "projects")
         )
         self._project_cfg_cache: Dict[str, Tuple[float, str]] = {}
+        self._ann_title_cache: Dict[str, Tuple[float, str]] = {}
+        self._db_summary_sig: Dict[str, Tuple[float, int, float, int, Tuple[str, ...]]] = {}
+        self._db_summary_cache: Dict[str, Dict[str, Tuple[str, str, str, str]]] = {}
         self._sync_log_path: Path = get_logs_dir() / "sync_debug.jsonl"
         self._last_logged_state: Dict[str, Tuple[str, str, str, Optional[float], Optional[str]]] = {}
         self._titles_cache_mtime: float = -1.0
@@ -310,6 +315,173 @@ class AntigravityAdapter(AgentAdapter):
         self._titles_fetching: bool = False
         self._last_api_titles_mono: Optional[float] = None
         self._refresh_session_titles(time.time())
+
+    @staticmethod
+    def _uri_basename(uri: str) -> str:
+        """Extract clean workspace folder basename from a file:// URI or filesystem path."""
+        u = (uri or "").strip()
+        if not u:
+            return ""
+        try:
+            parsed = urllib.parse.urlsplit(u)
+            path_part = urllib.parse.unquote(parsed.path if parsed.scheme else u).rstrip("/\\")
+            base = path_part.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
+            if base and base.lower() not in _IGNORED_PROJ_NAMES:
+                return base
+        except Exception:
+            return ""
+        return ""
+
+    @staticmethod
+    def _decode_pbtxt_string(raw_s: str) -> str:
+        """Decode protobuf text-format string literal (UTF-8, standard escapes, and octal byte escapes)."""
+        if "\\" not in raw_s:
+            return raw_s.strip()
+        out = bytearray()
+        i = 0
+        n = len(raw_s)
+        esc_map = {
+            "n": b" ",
+            "r": b" ",
+            "t": b" ",
+            '"': b'"',
+            "'": b"'",
+            "\\": b"\\",
+        }
+        while i < n:
+            ch = raw_s[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = raw_s[i + 1]
+                if nxt in esc_map:
+                    out.extend(esc_map[nxt])
+                    i += 2
+                    continue
+                if "0" <= nxt <= "7":
+                    j = i + 1
+                    while j < min(i + 4, n) and "0" <= raw_s[j] <= "7":
+                        j += 1
+                    try:
+                        out.append(int(raw_s[i + 1 : j], 8) & 0xFF)
+                        i = j
+                        continue
+                    except ValueError:
+                        pass
+                out.extend(nxt.encode("utf-8", errors="ignore"))
+                i += 2
+            else:
+                out.extend(ch.encode("utf-8", errors="ignore"))
+                i += 1
+        return out.decode("utf-8", errors="ignore").strip()
+
+    def _read_annotation_title(self, app_root: Path, cid: str) -> str:
+        """Read live user/sidebar title directly from <app_root>/annotations/<cid>.pbtxt (mtime-cached)."""
+        if not cid or not _SAFE_PID_RE.match(cid):
+            return ""
+        ann_path = app_root / "annotations" / f"{cid}.pbtxt"
+        key = str(ann_path)
+        try:
+            st = ann_path.stat()
+        except OSError:
+            self._ann_title_cache.pop(key, None)
+            return ""
+        cached = self._ann_title_cache.get(key)
+        if cached is not None and cached[0] == st.st_mtime:
+            return cached[1]
+        title = ""
+        try:
+            raw = ann_path.read_text(encoding="utf-8", errors="ignore")
+            m = _PBTXT_TITLE_RE.search(raw)
+            if m:
+                title = self._decode_pbtxt_string(m.group(1))
+        except OSError:
+            title = ""
+        self._ann_title_cache[key] = (st.st_mtime, title)
+        return title
+
+    def _read_local_summaries_db(self, app_root: Path, cids: List[str]) -> Dict[str, Tuple[str, str, str, str]]:
+        """Read-only PK lookup from <app_root>/conversation_summaries.db (0ms steady-state via DB+WAL stat cache).
+
+        Returns {cid: (explicit_title, clean_preview, project_id, workspace_proj_name)}.
+        """
+        if not cids:
+            return {}
+        db_path = app_root / "conversation_summaries.db"
+        root_key = str(app_root)
+        try:
+            db_st = db_path.stat()
+        except OSError:
+            self._db_summary_sig.pop(root_key, None)
+            self._db_summary_cache.pop(root_key, None)
+            return {}
+        wal_path = app_root / "conversation_summaries.db-wal"
+        try:
+            wal_st = wal_path.stat()
+            wal_mtime, wal_size = wal_st.st_mtime, wal_st.st_size
+        except OSError:
+            wal_mtime, wal_size = 0.0, 0
+
+        sorted_cids = tuple(sorted(set(cids)))
+        sig = (db_st.st_mtime, db_st.st_size, wal_mtime, wal_size, sorted_cids)
+        if self._db_summary_sig.get(root_key) == sig:
+            return self._db_summary_cache.get(root_key, {})
+
+        base_uri = db_path.resolve().as_uri()
+        conn: Optional[sqlite3.Connection] = None
+        result: Dict[str, Tuple[str, str, str, str]] = {}
+        try:
+            try:
+                conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=0.25)
+            except sqlite3.OperationalError:
+                if wal_size == 0:
+                    conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True, timeout=0.25)
+                else:
+                    raise
+            placeholders = ",".join("?" for _ in sorted_cids)
+            cur = conn.execute(
+                f"SELECT conversation_id, title, preview, project_id, workspace_uris "
+                f"FROM conversation_summaries WHERE conversation_id IN ({placeholders})",
+                sorted_cids,
+            )
+            for row in cur.fetchall():
+                r_cid = str(row[0] or "")
+                if not r_cid:
+                    continue
+                r_title = str(row[1] or "").strip()
+                r_prev = str(row[2] or "").strip()
+                clean_prev = (
+                    r_prev
+                    if (r_prev and len(r_prev) <= 72 and not r_prev.lower().startswith("you are "))
+                    else ""
+                )
+                r_pid = str(row[3] or "").strip()
+                ws_proj = ""
+                raw_ws = str(row[4] or "").strip()
+                if raw_ws:
+                    try:
+                        parsed_ws = json.loads(raw_ws)
+                        if isinstance(parsed_ws, list):
+                            for u in parsed_ws:
+                                if isinstance(u, str):
+                                    b = self._uri_basename(u)
+                                    if b:
+                                        ws_proj = b
+                                        break
+                    except Exception:
+                        ws_proj = self._uri_basename(raw_ws)
+                result[r_cid] = (r_title, clean_prev, r_pid, ws_proj)
+        except Exception:
+            # Fail-open on transient lock/schema mismatch: preserve last good cache instead of wiping names!
+            return self._db_summary_cache.get(root_key, {})
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        self._db_summary_sig[root_key] = sig
+        self._db_summary_cache[root_key] = result
+        return result
 
     @staticmethod
     def _extract_project_name_from_config(data: object) -> str:
@@ -334,14 +506,9 @@ class AntigravityAdapter(AgentAdapter):
                         if isinstance(u, str) and u.strip():
                             uris.append(u.strip())
         for uri in uris:
-            try:
-                parsed = urllib.parse.urlsplit(uri)
-                path_part = urllib.parse.unquote(parsed.path if parsed.scheme else uri).rstrip("/\\")
-                base = path_part.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
-                if base and base.lower() not in _IGNORED_PROJ_NAMES:
-                    return base
-            except Exception:
-                continue
+            base = AntigravityAdapter._uri_basename(uri)
+            if base:
+                return base
         return ""
 
     def _resolve_project_config_name(self, api_pid: str) -> str:
@@ -1657,9 +1824,36 @@ class AntigravityAdapter(AgentAdapter):
                 live_children_by_parent.setdefault(ctr.parent_id, []).append(ctr)
 
         crews: List[CrewMember] = []
+        # Read-only live local Antigravity metadata (annotations/<cid>.pbtxt + conversation_summaries.db)
+        # Works 100% zero-config even without hooks or LS API tokens, updating immediately on session creation/rename!
+        live_ann_titles: Dict[str, str] = {}
+        live_db_meta: Dict[str, Tuple[str, str, str, str]] = {}
+        cids_by_root: Dict[Path, List[str]] = {}
+        for cid in active_ids:
+            tr_r = self._tracks[cid]
+            parents = tr_r.transcript_path.parents
+            if len(parents) >= 5 and parents[3].name.lower() == "brain":
+                app_root = parents[4]
+                cids_by_root.setdefault(app_root, []).append(cid)
+                if tr_r.parent_id and tr_r.parent_id not in active_ids:
+                    cids_by_root[app_root].append(tr_r.parent_id)
+                ann_t = self._read_annotation_title(app_root, cid)
+                if ann_t:
+                    live_ann_titles[cid] = ann_t
+        for app_root, root_cids in cids_by_root.items():
+            db_rows = self._read_local_summaries_db(app_root, root_cids)
+            if db_rows:
+                live_db_meta.update(db_rows)
+
         # Hoist real Antigravity projectId -> authoritative config name + fallback vote consensus once per poll()
         with self._titles_lock:
             proj_map_snap = dict(self._session_projects)
+            titles_snap = dict(self._session_titles)
+        # Live local SQLite project_id takes priority over potentially stale session_projects_cache.json
+        for r_cid, (_rt, _rp, r_pid, _rws) in live_db_meta.items():
+            if r_pid:
+                proj_map_snap[r_cid] = r_pid
+
         pid_config_names: Dict[str, str] = {}
         pid_consensus: Dict[str, str] = {}
         if proj_map_snap:
@@ -1803,6 +1997,13 @@ class AntigravityAdapter(AgentAdapter):
             if track.is_subagent and zone == "ready" and activity != "waiting" and age > self.subagent_retire_seconds:
                 continue
 
+            db_row = live_db_meta.get(track.session_id)
+            db_title = db_row[0] if db_row else ""
+            db_prev = db_row[1] if db_row else ""
+            db_ws_proj = db_row[3] if db_row else ""
+            if not db_ws_proj and track.parent_id and track.parent_id in live_db_meta:
+                db_ws_proj = live_db_meta[track.parent_id][3]
+
             api_pid = proj_map_snap.get(track.session_id, "")
             if not api_pid and track.parent_id:
                 api_pid = proj_map_snap.get(track.parent_id, "")
@@ -1811,20 +2012,30 @@ class AntigravityAdapter(AgentAdapter):
                 # Explicitly confirmed outside any project workspace -> standalone crew, NEVER lumped into another project!
                 raw_proj = ""
             elif api_pid:
-                raw_proj = pid_config_names.get(api_pid) or pid_consensus.get(api_pid) or track.inferred_project()
+                raw_proj = (
+                    pid_config_names.get(api_pid)
+                    or db_ws_proj
+                    or pid_consensus.get(api_pid)
+                    or track.inferred_project()
+                )
             else:
-                raw_proj = track.inferred_project()
+                raw_proj = db_ws_proj or track.inferred_project()
                 if not raw_proj and track.parent_id and track.parent_id in self._tracks:
                     raw_proj = self._tracks[track.parent_id].inferred_project()
 
             safe_proj = self.privacy.sanitize_project(raw_proj)
 
             # Pick cleanest structured title (NEVER dump raw chopped conversational prompt sentences!):
-            # Priority: 1. Real Antigravity sidebar title (ConversationService / cache)
-            #           2. Clean Project + EP tag / focus phrase
-            #           3. Fallback to PrivacyFilter safe slot (checking raw_title for sensitive keywords!)
-            with self._titles_lock:
-                api_title = self._session_titles.get(track.session_id, "")
+            # Priority: 1. Live local Antigravity sidebar title (annotations/<cid>.pbtxt -> conversation_summaries.db)
+            #           2. Cached ConversationService API title (session_titles_cache.json)
+            #           3. Subagent role / focus phrase / Clean Project
+            #           4. Fallback to PrivacyFilter safe slot (checking raw_title for sensitive keywords!)
+            ann_title = live_ann_titles.get(track.session_id, "")
+            cache_title = titles_snap.get(track.session_id, "")
+            if track.is_subagent:
+                api_title = ann_title or db_title or cache_title
+            else:
+                api_title = ann_title or db_title or db_prev or cache_title
             if api_title:
                 candidate_title = api_title
             elif track.is_subagent:
