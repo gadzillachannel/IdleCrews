@@ -2,6 +2,8 @@
 
 > **Design Goal:** Ultra-lightweight, zero-AI-token, ~0 MB app VRAM 3D mini-crew desktop companion & overlay that visualizes live AI coding agents, subagent hierarchies, local GPU AI servers, and cross-agent communication in real time across Windows, macOS, and Linux.
 
+> **Architecture Decisions:** See [DECISIONS.md](DECISIONS.md) for append-only Architecture Decision Records (ADRs) documenting major design choices, corrections, and time-bound constraints.
+
 ---
 
 ## 1. Three-Layer Modular Architecture
