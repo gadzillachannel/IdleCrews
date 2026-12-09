@@ -663,6 +663,28 @@ if (!sawSqueeze) throw new Error("Expected progressive squeeze-through to engage
         self.assertIn('hasattr(signal, "SIGHUP")', main_src)
         self.assertIn("signal.getsignal(signal.SIGHUP) != signal.SIG_IGN", main_src)
 
+    def test_win_tray_icon_sets_explicit_nonzero_uid(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows-only pystray uID test")
+        try:
+            from idlecrews import overlay_win
+            from pystray._util import win32 as ps_win32  # type: ignore
+        except ImportError:
+            self.skipTest("pystray/pywin32 not installed")
+
+        captured = []
+
+        def _fake_notify(code, data):
+            captured.append((code, int(data.uID), int(data.uFlags)))
+
+        icon = overlay_win._FixedUidTrayIcon("IdleCrewsTest")
+        icon._hwnd = 12345
+        with mock.patch.object(ps_win32, "Shell_NotifyIcon", side_effect=_fake_notify):
+            icon._message(ps_win32.NIM_ADD, ps_win32.NIF_TIP, szTip="IdleCrews")
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][1], overlay_win._TRAY_ICON_UID_OVERLAY)
+        self.assertNotEqual(captured[0][1], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

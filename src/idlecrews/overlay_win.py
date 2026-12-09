@@ -80,6 +80,39 @@ from PIL import Image, ImageDraw  # type: ignore
 
 _OVERLAY_BROWSER_EXES = frozenset({"msedge.exe", "chrome.exe", "brave.exe"})
 _CRITICAL_LOG_EVENTS = frozenset({"startup_abort", "startup_exception", "startup_edge_miss", "overlay_hwnd_bound"})
+_TRAY_ICON_UID_OVERLAY = 0x49444C45  # "IDLE" — unique Win32 NOTIFYICONDATAW.uID
+
+
+class _FixedUidTrayIcon(pystray.Icon):
+    """pystray.Icon subclass that sets NOTIFYICONDATAW.uID explicitly on Windows.
+
+    Upstream pystray passes `hID=id(self)` (a field-name typo for `uID`), leaving `uID=0`
+    so Windows 11 couples taskbar overflow visibility (`NotifyIconSettings.IsPromoted`) across
+    all Python tray apps sharing the same `pythonw.exe` executable.
+    """
+
+    def __init__(self, *args, tray_uid: int = _TRAY_ICON_UID_OVERLAY, **kwargs) -> None:
+        self._tray_uid = int(tray_uid) & 0xFFFFFFFF
+        super().__init__(*args, **kwargs)
+
+    def _message(self, code, flags, **kwargs):
+        try:
+            from pystray._util import win32 as _ps_win32  # type: ignore
+
+            _ps_win32.Shell_NotifyIcon(
+                code,
+                _ps_win32.NOTIFYICONDATAW(
+                    cbSize=ctypes.sizeof(_ps_win32.NOTIFYICONDATAW),
+                    hWnd=self._hwnd,
+                    uID=self._tray_uid,
+                    uFlags=flags,
+                    **kwargs,
+                ),
+            )
+            return
+        except Exception:
+            pass
+        return super()._message(code, flags, **kwargs)
 
 
 def _find_edge_exe() -> Optional[str]:
@@ -3503,7 +3536,7 @@ class WindowsOverlayApp:
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem(lambda _: self._tm("exit"), self._quit),
                 )
-                self._tray = pystray.Icon("IdleCrews", _make_tray_icon(False), self._t("tooltip"), fallback_menu)
+                self._tray = _FixedUidTrayIcon("IdleCrews", _make_tray_icon(False), self._t("tooltip"), fallback_menu)
                 self._install_tray_session_handlers(self._tray)
                 if not self._stop_ev.is_set():
                     self._tray.run(setup=lambda icon: setattr(icon, "visible", True))
@@ -3804,7 +3837,7 @@ class WindowsOverlayApp:
                 pystray.MenuItem(lambda _: self._tm("revoke_consent"), self._revoke_consent, visible=lambda _: self.consented),
                 pystray.MenuItem(lambda _: self._tm("exit"), self._quit),
             )
-            self._tray = pystray.Icon("IdleCrews", _make_tray_icon(self.click_through), self._t("tooltip"), menu)
+            self._tray = _FixedUidTrayIcon("IdleCrews", _make_tray_icon(self.click_through), self._t("tooltip"), menu)
             self._install_tray_session_handlers(self._tray)
 
             def _setup_tray(icon) -> None:

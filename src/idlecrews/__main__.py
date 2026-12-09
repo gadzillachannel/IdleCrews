@@ -259,8 +259,29 @@ def main(argv=None) -> int:
             if not (is_frozen() and sys.platform == "win32" and args.preview):
                 return
             try:
+                import ctypes
                 from PIL import Image, ImageDraw
                 import pystray
+
+                class _PreviewTrayIcon(pystray.Icon):
+                    def _message(self, code, flags, **kwargs):
+                        try:
+                            from pystray._util import win32 as _ps_win32
+
+                            _ps_win32.Shell_NotifyIcon(
+                                code,
+                                _ps_win32.NOTIFYICONDATAW(
+                                    cbSize=ctypes.sizeof(_ps_win32.NOTIFYICONDATAW),
+                                    hWnd=self._hwnd,
+                                    uID=0x49444C50,  # "IDLP"
+                                    uFlags=flags,
+                                    **kwargs,
+                                ),
+                            )
+                            return
+                        except Exception:
+                            pass
+                        return super()._message(code, flags, **kwargs)
 
                 img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
                 d = ImageDraw.Draw(img)
@@ -282,7 +303,7 @@ def main(argv=None) -> int:
                     pystray.MenuItem("Open IdleCrews in Browser", _open_ui, default=True),
                     pystray.MenuItem("Exit IdleCrews", _quit_preview),
                 )
-                preview_tray = pystray.Icon("IdleCrewsPreview", img, f"IdleCrews Preview ({bound_port})", menu)
+                preview_tray = _PreviewTrayIcon("IdleCrewsPreview", img, f"IdleCrews Preview ({bound_port})", menu)
                 handlers = getattr(preview_tray, "_message_handlers", None)
                 if isinstance(handlers, dict):
                     handlers[0x0011] = lambda _w, _l: 1  # WM_QUERYENDSESSION
