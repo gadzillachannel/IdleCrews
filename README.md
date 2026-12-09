@@ -37,19 +37,20 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 
 ### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)
 - Download **`IdleCrews-v*-source.zip`** from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** and extract it first (`Extract All...`).
-- **Windows:** Double-click **`Start_Overlay.bat`** (creates private `.venv` automatically) or **`Start_Preview.bat`** (zero-install browser preview).
-- **macOS (Intel & Apple Silicon):**
+- **Windows:** Double-click **`Start_Overlay.bat`** (full transparent desktop overlay + system tray; creates private `.venv` automatically) or **`Start_Preview.bat`** (zero-install browser preview).
+- **macOS (Intel & Apple Silicon — Browser Preview & OBS Mode):**
   - Double-click **`Start_Mac.command`** (or in Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`).
+  - *Current macOS mode:* Opens the live 3D studio in your default browser (and supports transparent 60 FPS OBS Browser Source). Press **`Ctrl+C`** in Terminal to stop the local server. Full auto-parking desktop overlay is Windows-only; a lightweight zero-permission macOS Manual Overlay (via Homebrew) is tracked in [`docs/DECISIONS.md`](docs/DECISIONS.md).
   - *macOS Gatekeeper note:* On macOS 15 Sequoia+, if blocked on first launch, open **System Settings → Privacy & Security → Open Anyway**, or run the `xattr` one-liner above.
   - Or run directly: `PYTHONPATH=src python3 -m idlecrews --mode live`
-- **Linux (Desktop & Headless):**
+- **Linux (Desktop & Headless — Browser Preview & OBS Mode):**
   - Run `chmod +x Start_Linux.sh && ./Start_Linux.sh` (prints the local URL automatically on headless/SSH servers).
   - Or install editable via pip: `pip install -e . && idlecrews --mode live`
 
 ### 🇹🇭 เริ่มใช้งานด่วน (ภาษาไทย)
 1. **อยากลองเล่นก่อนใน 2 วินาที (ไม่ต้องโหลด):** เปิด **[Live Web Demo](https://gadzillachannel.github.io/IdleCrews/)**
-2. **Windows (ง่ายสุด ไม่ต้องลง Python):** โหลด **`IdleCrews-v*-windows-setup.exe`** จาก **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งได้เลย *(หากขึ้นจอฟ้า SmartScreen กด **More info → Run anyway**)*
-3. **macOS / Linux:** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`Start_Mac.command`** หรือ **`./Start_Linux.sh`**
+2. **Windows (ง่ายสุด ไม่ต้องลง Python — ได้โหมด Overlay ลอยบนจอเต็มรูปแบบ):** โหลด **`IdleCrews-v*-windows-setup.exe`** จาก **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งได้เลย *(หากขึ้นจอฟ้า SmartScreen กด **More info → Run anyway**)*
+3. **macOS / Linux (โหมดเบราว์เซอร์ & OBS):** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`Start_Mac.command`** หรือ **`./Start_Linux.sh`** *(กด `Ctrl+C` ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
 4. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Cursor / ComfyUI / OBS): **[README.th.md](README.th.md)**
 
 ---

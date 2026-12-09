@@ -31,8 +31,8 @@
   2. หาก Windows ขึ้นจอสีฟ้า *"Windows protected your PC"* ให้กด **More info → Run anyway** (โค้ดเปิดเผย 100% สามารถตรวจทุกบรรทัดและเทียบค่า `SHA256SUMS.txt` ได้)
   3. เปิดครั้งแรกจะติดตั้งส่วนเสริมในโฟลเดอร์แยกอัตโนมัติ (~15–30 วินาที ครั้งต่อไปเปิดทันที)
 - **Windows (โหมดดูผ่านเบราว์เซอร์ ไม่ต้องติดตั้งเสริม):** ดับเบิลคลิก **`Start_Preview.bat`**
-- **macOS:** ดับเบิลคลิก **`Start_Mac.command`** (หาก macOS Gatekeeper บล็อกครั้งแรก บน macOS 15 Sequoia+ ไปที่ **System Settings → Privacy & Security → Open Anyway** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)
-- **Linux:** รัน `chmod +x Start_Linux.sh && ./Start_Linux.sh`
+- **macOS (โหมดเบราว์เซอร์ & OBS):** ดับเบิลคลิก **`Start_Mac.command`** เพื่อเปิดเวที 3D บนเบราว์เซอร์และใช้งานร่วมกับ OBS Browser Source *(กด **`Ctrl+C`** ในหน้าต่าง Terminal เพื่อปิดเซิร์ฟเวอร์ — ปัจจุบันโหมด Overlay ลอยบนจออัตโนมัติรองรับเฉพาะ Windows ส่วนโหมด macOS Manual Overlay แบบไม่ขอสิทธิ์ความเป็นส่วนตัวกำลังวางแผนทำผ่าน Homebrew; หาก macOS Gatekeeper บล็อกครั้งแรก บน macOS 15 Sequoia+ ไปที่ **System Settings → Privacy & Security → Open Anyway** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)*
+- **Linux (โหมดเบราว์เซอร์ & OBS):** รัน `chmod +x Start_Linux.sh && ./Start_Linux.sh` *(กด **`Ctrl+C`** ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
 
 ### 3. ลองเล่นทันที (แม้ยังไม่ได้เปิดแอป AI!)
 - เมื่อเปิดขึ้นมาแล้วเห็นการ์ด *"ยังไม่มีเซสชัน AI ที่กำลังทำงาน"*

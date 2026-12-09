@@ -7,7 +7,7 @@ All notable changes to **IdleCrews** are documented in this file.
 ### Added
 - **Zero-Config Real-Time Antigravity Metadata:** `AntigravityAdapter` now reads `<app_root>/annotations/<cid>.pbtxt` and `<app_root>/conversation_summaries.db` (read-only SQLite with WAL-aware stat caching and `immutable=1` fallback) directly on every poll for instant live session titles, workspace URIs, project IDs, and cold-started subagent parent links — even without `sync_titles.py` hooks.
 - **Standalone `--uninstall-cleanup` CLI & Inno Setup Hooks:** `IdleCrews.exe --uninstall-cleanup` gracefully shuts down running instances and removes optional IDE hooks with zero external Python required; integrated directly into `packaging/IdleCrews.iss`.
-- **Architecture Decision Records (`docs/DECISIONS.md`):** Added append-only ADRs linked from `docs/ARCHITECTURE.md` documenting major rendering, metadata, privacy, and release decisions.
+- **Architecture Decision Records (`docs/DECISIONS.md`) & Platform Clarity (`README.md`, `README.th.md`):** Added append-only ADRs (`DEC-001`–`DEC-006`, including the 0-TCC macOS Manual Overlay + Homebrew Formula plan) linked from `docs/ARCHITECTURE.md`, and clarified macOS/Linux Browser Preview & OBS mode controls (`Ctrl+C` to stop) vs Windows Full Auto Desktop Overlay.
 - **Crowded Lounge Flank Routing & Progressive Squeeze-Through (`ui/engine3d.js`, `ui/stage/crew_renderer.js`, `ui/i18n.js`):** Added outer-flank & front-promenade pathing for 1–9 resting crews plus tactile progressive squeeze-through (tummy-tuck shimmy + localized `😅 Excuse me~` bubble across all 5 languages) with monotonic progress tracking (`_wpBestDist`) so 12–18+ simultaneous loungers enter and exit cleanly with zero deadlocks.
 
 ### Security & Hardening
