@@ -332,6 +332,8 @@
       margin-top: 4px; font-size: 9.5px; color: var(--muted);
     }
     .qm-desktop-only.hidden, .qm-row.hidden, .qm-act-btn.hidden { display: none; }
+    body.mac-overlay .qm-win-only { display: none !important; }
+    body.mac-overlay #qmSecSize .qm-seg-4 { grid-template-columns: repeat(3, 1fr); }
 
     .toast {
       position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
@@ -510,11 +512,12 @@
         var qs = new URLSearchParams(window.location.search);
         var r = document.documentElement.classList;
         if (qs.get("overlay") === "1") r.add("overlay-mode");
+        if (qs.get("overlay") === "1" && qs.get("mac") === "1") r.add("mac-overlay");
         if (qs.get("chroma") === "1") r.add("chroma-key");
         if (qs.get("obs") === "1" || qs.get("clean") === "1") r.add("obs-mode");
         var th = (qs.get("theme") || "").toLowerCase();
         if (th === "light") r.add("light-theme");
-        else if (!th && !r.contains("overlay-mode") && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+        else if (!th && (!r.contains("overlay-mode") || r.contains("mac-overlay")) && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
           r.add("light-theme");
         }
       } catch (_) {}
@@ -568,7 +571,7 @@
       <!-- Frameless Overlay Controls: hug tightly around the circular 3D stage rim -->
       <div class="overlay-dock" id="overlayDock">
         <span id="dragHandle" class="drag-handle" data-i18n="dock.move" data-i18n-title="dock.move_title">⋮⋮ Move</span>
-        <button id="btnBlankMini" class="mini-btn" data-i18n-title="dock.auto_title">🎯 Auto</button>
+        <button id="btnBlankMini" class="mini-btn qm-win-only" data-i18n-title="dock.auto_title">🎯 Auto</button>
         <button id="btnMenuMini" class="mini-btn" data-i18n="dock.menu" data-i18n-title="dock.menu_title">⚙️ Menu</button>
       </div>
       <div id="resizeGrip" class="resize-grip" data-i18n-title="dock.resize_title">◢</div>
@@ -691,29 +694,29 @@
         </div>
 
         <div class="qm-sec qm-desktop-only" id="qmSecBehavior">
-          <div class="qm-sec-title"><span data-i18n="qm.sec_behavior">Movement &amp; Window</span><span style="font-weight:500" data-i18n="qm.multi_select">Multi-Select</span></div>
-          <div class="qm-row" id="qmAutoBlank" data-setting="auto_blank">
+          <div class="qm-sec-title"><span data-i18n="qm.sec_behavior">Movement &amp; Window</span><span class="qm-win-only" style="font-weight:500" data-i18n="qm.multi_select">Multi-Select</span></div>
+          <div class="qm-row qm-win-only" id="qmAutoBlank" data-setting="auto_blank">
             <span class="qm-lbl">
               <span class="qm-lbl-main" data-i18n="qm.auto_blank">🎯 Auto-Park in Blank Space</span>
               <span class="qm-lbl-sub" data-i18n="qm.auto_blank_sub">Moves calmly when text covers it (~9s)</span>
             </span>
             <span class="qm-sw"></span>
           </div>
-          <div class="qm-row" id="qmDodgeMouse" data-setting="dodge_cursor">
+          <div class="qm-row qm-win-only" id="qmDodgeMouse" data-setting="dodge_cursor">
             <span class="qm-lbl">
               <span class="qm-lbl-main" data-i18n="qm.dodge_mouse">🏀 Dodge Mouse (Bouncy Ball)</span>
               <span class="qm-lbl-sub" data-i18n="qm.dodge_mouse_sub">Bounces away playfully · Hold Shift to catch</span>
             </span>
             <span class="qm-sw"></span>
           </div>
-          <div class="qm-row" id="qmOnlyAi" data-setting="only_on_ai_apps">
+          <div class="qm-row qm-win-only" id="qmOnlyAi" data-setting="only_on_ai_apps">
             <span class="qm-lbl">
               <span class="qm-lbl-main" data-i18n="qm.only_ai">👁️ Only on AI Apps</span>
               <span class="qm-lbl-sub" data-i18n="qm.only_ai_sub">Auto-hide on Alt+Tab / Desktop</span>
             </span>
             <span class="qm-sw"></span>
           </div>
-          <div class="qm-row" id="qmAutoLaunch" data-setting="auto_launch_with_antigravity">
+          <div class="qm-row qm-win-only" id="qmAutoLaunch" data-setting="auto_launch_with_antigravity">
             <span class="qm-lbl">
               <span class="qm-lbl-main" data-i18n="qm.auto_launch">🚀 Auto-Launch with Antigravity</span>
             </span>
@@ -722,11 +725,11 @@
           <div class="qm-row" id="qmClickThrough" data-setting="click_through">
             <span class="qm-lbl">
               <span class="qm-lbl-main" data-i18n="qm.click_through">🖱️ Click-Through (Ignore Clicks)</span>
-              <span class="qm-lbl-sub" data-i18n="qm.click_through_sub">Unlock anytime from system tray icon</span>
+              <span id="qmClickThroughSub" class="qm-lbl-sub" data-i18n="qm.click_through_sub">Unlock anytime from system tray icon</span>
             </span>
             <span class="qm-sw"></span>
           </div>
-          <div class="qm-act-row">
+          <div class="qm-act-row qm-win-only">
             <button type="button" id="qmSnapAnother" class="qm-act-btn" data-i18n="qm.jump_another">⚡ Jump to Another Blank Spot</button>
           </div>
         </div>
@@ -734,7 +737,7 @@
         <div class="qm-sec qm-desktop-only" id="qmSecSize">
           <div class="qm-sec-title"><span data-i18n="qm.sec_size">Overlay Size</span><span id="qmSizeReadout" style="font-family:ui-monospace,monospace">-</span></div>
           <div class="qm-seg qm-seg-4">
-            <button type="button" id="qmSizeAuto" data-size="auto" data-i18n="qm.size_autofit">✨ Auto-Fit</button>
+            <button type="button" id="qmSizeAuto" class="qm-win-only" data-size="auto" data-i18n="qm.size_autofit">✨ Auto-Fit</button>
             <button type="button" data-size="compact" data-i18n="qm.size_s">S 480</button>
             <button type="button" data-size="medium" data-i18n="qm.size_m">M 660</button>
             <button type="button" data-size="large" data-i18n="qm.size_l">L 840</button>
@@ -874,11 +877,35 @@
       const isOverlay = qs.get("overlay") === "1";
       const isChroma = qs.get("chroma") === "1";
       const isObs = qs.get("obs") === "1" || qs.get("clean") === "1";
+      const hasWebkitMacHandler = Boolean(
+        window.webkit && window.webkit.messageHandlers
+        && (window.webkit.messageHandlers.idlecrewsOverlay || window.webkit.messageHandlers.idlecrewsDrag)
+      );
+      const isMacOverlay = isOverlay && !isObs && (qs.get("mac") === "1" || hasWebkitMacHandler);
+      const postMacOverlay = (payload) => {
+        const mh = window.webkit && window.webkit.messageHandlers;
+        if (!mh) return false;
+        try {
+          if (mh.idlecrewsOverlay && typeof mh.idlecrewsOverlay.postMessage === "function") {
+            mh.idlecrewsOverlay.postMessage(payload);
+            return true;
+          }
+          if (payload && payload.type === "drag" && mh.idlecrewsDrag && typeof mh.idlecrewsDrag.postMessage === "function") {
+            mh.idlecrewsDrag.postMessage(payload);
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      };
       const rawFps = Number(qs.get("fps"));
       const targetFps = (Number.isFinite(rawFps) && rawFps > 0) ? Math.max(15, Math.min(60, Math.round(rawFps))) : 30;
       if (isOverlay) {
         document.body.classList.add("overlay-mode");
         document.title = "IdleCrews Overlay · Living 3D Agent Studio";
+      }
+      if (isMacOverlay) {
+        document.documentElement.classList.add("mac-overlay");
+        document.body.classList.add("mac-overlay");
       }
       if (isChroma) document.body.classList.add("chroma-key");
       if (isObs) document.body.classList.add("obs-mode");
@@ -1027,7 +1054,7 @@
           if (isObs || !lastSnap || !lastSnap.crews) return;
           const c = lastSnap.crews.find((x) => x.id === id);
           if (!c || c.zone !== "ready") return;
-          if (!isOverlay || c.source === "demo") {
+          if (!isOverlay || isMacOverlay || c.source === "demo") {
             if (ackAction === "sent_to_lounge") showToast(tr("toast.lounge_web", { name: c.name }));
             return;
           }
@@ -1152,7 +1179,7 @@
         const pref = styleState.theme || "auto";
         if (pref === "dark") return true;
         if (pref === "light") return false;
-        if (isOverlay && !isObs && typeof overlayState.parked_luma === "number" && Number.isFinite(overlayState.parked_luma)) {
+        if (isOverlay && !isObs && !isMacOverlay && typeof overlayState.parked_luma === "number" && Number.isFinite(overlayState.parked_luma)) {
           return overlayState.parked_luma < 145;
         }
         return !(prefersLightMq && prefersLightMq.matches);
@@ -1198,6 +1225,8 @@
         });
         if (selLangTop && selLangTop.value !== langPref) selLangTop.value = langPref;
         if (selLangHeader && selLangHeader.value !== langPref) selLangHeader.value = langPref;
+        const qmCtSub = document.getElementById("qmClickThroughSub");
+        if (qmCtSub && isMacOverlay) qmCtSub.textContent = tr("qm.click_through_sub_mac");
         for (const b of langPillBtns) {
           b.classList.toggle("active", b.dataset.lang === langPref);
         }
@@ -1343,7 +1372,7 @@
         if (stage && stage.seenPulses) stage.seenPulses.clear();
         fetchOverlayState();
         const vpPromise = sendViewportFn ? Promise.resolve(sendViewportFn(true)) : Promise.resolve();
-        if (isOverlay && quickMenu && quickMenu.classList.contains("open")) {
+        if (isOverlay && !isMacOverlay && quickMenu && quickMenu.classList.contains("open")) {
           if (isClickThrough) {
             setQuickMenuOpen(false, false);
           } else {
@@ -1468,7 +1497,7 @@
       // 1) When Click-Through is ON: hides all outer controls & forwards cursor to 3D hover cards
       // 2) When Click-Through is OFF: keeps corner buttons visible across transparent chroma-key gaps
       //    around the circular 3D disk so moving from the stage to any corner stays 100% clickable!
-      if (isOverlay && !isObs && qs.get("snapshot") !== "1") {
+      if (isOverlay && !isObs && !isMacOverlay && qs.get("snapshot") !== "1") {
         let cursorBusy = false;
         let leaveTimer = 0;
         let prevCt = false;
@@ -1696,9 +1725,11 @@
       // --- Manual Drag Mode + In-Overlay Multi-Toggle Quick Menu + Consent Flow ---
       let overlayState = {
         available: false, auto_blank: false, user_placed: false, consented: false,
-        click_through: false, dodge_cursor: false, auto_fit_size: true,
+        click_through: false, dodge_cursor: false, auto_fit_size: !isMacOverlay,
         only_on_ai_apps: false, auto_launch_with_antigravity: false,
-        antigravity_installed: true, dpr: 1, width: 660, height: 480,
+        antigravity_installed: true, dpr: 1,
+        width: isMacOverlay ? Math.max(320, Math.round(window.innerWidth || 660)) : 660,
+        height: isMacOverlay ? Math.max(240, Math.round(window.innerHeight || 480)) : 480,
       };
       let overlayStateLoaded = false;
       let lastOverlayRev = 0;
@@ -1730,13 +1761,14 @@
         const on = Boolean(overlayState.auto_blank);
         const pinned = Boolean(overlayState.auto_blank && overlayState.user_placed);
         const avail = Boolean(overlayState.available);
-        const hideDesktopCtrls = !avail;
+        const hasShell = avail || isMacOverlay;
+        const hideDesktopCtrls = !hasShell;
         btnBlankTop.style.display = avail ? "" : "none";
         if (dragHandle) dragHandle.style.display = hideDesktopCtrls ? "none" : "";
-        if (btnBlankMini) btnBlankMini.style.display = hideDesktopCtrls ? "none" : "";
+        if (btnBlankMini) btnBlankMini.style.display = avail ? "" : "none";
         if (resizeGrip) resizeGrip.style.display = hideDesktopCtrls ? "none" : "";
         const qmFootLeft = document.getElementById("qmFootLeft");
-        if (qmFootLeft) qmFootLeft.style.display = hideDesktopCtrls ? "none" : "";
+        if (qmFootLeft) qmFootLeft.style.display = avail ? "" : "none";
         btnBlankTop.classList.toggle("active", on);
         btnBlankTop.textContent = tr(on ? (pinned ? "top.auto_blank_pinned" : "top.auto_blank_on") : "top.auto_blank_off");
         btnBlankMini.classList.toggle("on", on);
@@ -1754,17 +1786,17 @@
         if (qmRevokeBtn) {
           qmRevokeBtn.classList.toggle("hidden", !(avail && overlayState.consented));
         }
-        if (qmUnpinTag) qmUnpinTag.classList.toggle("show", pinned);
+        if (qmUnpinTag) qmUnpinTag.classList.toggle("show", avail && pinned);
 
         document.querySelectorAll("#quickMenu .qm-row[data-setting]").forEach((row) => {
           const k = row.dataset.setting;
           row.classList.toggle("on", Boolean(overlayState[k]));
         });
 
-        const af = Boolean(overlayState.auto_fit_size);
-        const w = Number(overlayState.width || 660);
-        const h = Number(overlayState.height || 480);
-        const effDpr = Math.max(1, Number(overlayState.dpr) || Number(window.devicePixelRatio) || 1);
+        const af = isMacOverlay ? false : Boolean(overlayState.auto_fit_size);
+        const w = Number(overlayState.width || (isMacOverlay ? window.innerWidth : 660) || 660);
+        const h = Number(overlayState.height || (isMacOverlay ? window.innerHeight : 480) || 480);
+        const effDpr = isMacOverlay ? 1 : Math.max(1, Number(overlayState.dpr) || Number(window.devicePixelRatio) || 1);
         const logW = Math.round(w / effDpr);
         const logH = Math.round(h / effDpr);
         if (qmSizeReadout) qmSizeReadout.textContent = `${logW}×${logH}`;
@@ -1779,6 +1811,36 @@
         });
       }
       const syncBlankButtons = syncOverlayMenus;
+
+      if (isMacOverlay) {
+        window.__idlecrewsMacSync = (patch) => {
+          if (!patch || typeof patch !== "object") return;
+          if (typeof patch.click_through === "boolean") {
+            overlayState.click_through = patch.click_through;
+            document.body.classList.toggle("click-through", patch.click_through);
+            if (patch.click_through) {
+              drawer.classList.remove("open");
+              document.body.classList.remove("drawer-open");
+              closeConsentModal(false);
+              closeRenameModal(false);
+              setQuickMenuOpen(false, false);
+              cancelActiveWinInteraction();
+            }
+          }
+          if (typeof patch.width === "number" && Number.isFinite(patch.width) && patch.width > 0) {
+            overlayState.width = Math.round(patch.width);
+          }
+          if (typeof patch.height === "number" && Number.isFinite(patch.height) && patch.height > 0) {
+            overlayState.height = Math.round(patch.height);
+          }
+          syncOverlayMenus();
+        };
+        window.addEventListener("resize", () => {
+          overlayState.width = Math.max(240, Math.round(window.innerWidth || overlayState.width));
+          overlayState.height = Math.max(180, Math.round(window.innerHeight || overlayState.height));
+          syncOverlayMenus();
+        });
+      }
 
       let consentPausedDodge = false;
       function openConsentModal(action) {
@@ -1852,7 +1914,9 @@
               serverBootId = st.server_boot_id;
             }
             applyOverlayPatch(st || {});
-            document.body.classList.toggle("click-through", Boolean(st && st.click_through));
+            if (typeof (st && st.click_through) === "boolean") {
+              document.body.classList.toggle("click-through", st.click_through);
+            }
             if (st && st.language) syncLanguageState(st.language, st.effective_language);
             if (st && st.theme && !urlThemeOverride) styleState.theme = st.theme;
             syncOverlayMenus();
@@ -1916,6 +1980,17 @@
         row.onclick = () => {
           const k = row.dataset.setting;
           const nextVal = !Boolean(overlayState[k]);
+          if (isMacOverlay) {
+            if (k === "click_through") {
+              overlayState.click_through = nextVal;
+              if (nextVal) setQuickMenuOpen(false, false);
+              document.body.classList.toggle("click-through", nextVal);
+              syncOverlayMenus();
+              postMacOverlay({ type: "set_click_through", enabled: nextVal });
+              if (nextVal) showToast(tr("toast.click_through_mac"));
+            }
+            return;
+          }
           let msg = "";
           const patch = { [k]: nextVal };
           if (k === "click_through" && nextVal) {
@@ -1932,6 +2007,19 @@
       document.querySelectorAll("#quickMenu [data-size]").forEach((btn) => {
         btn.onclick = () => {
           const sz = btn.dataset.size;
+          if (isMacOverlay) {
+            if (sz !== "auto") {
+              const macSizes = { compact: [480, 360], medium: [660, 480], large: [840, 610] };
+              const dims = macSizes[sz];
+              if (dims) {
+                overlayState.width = dims[0];
+                overlayState.height = dims[1];
+                syncOverlayMenus();
+                postMacOverlay({ type: "set_size_preset", preset: sz, width: dims[0], height: dims[1] });
+              }
+            }
+            return;
+          }
           if (sz === "auto") {
             postOverlaySettings({ auto_fit_size: true }, tr("toast.autofit"));
           } else {
@@ -1942,9 +2030,27 @@
       const qmSnapAnother = document.getElementById("qmSnapAnother");
       if (qmSnapAnother) qmSnapAnother.onclick = () => postOverlaySettings({ snap_another: true }, tr("toast.jumping"));
       const qmOpenPreview = document.getElementById("qmOpenPreview");
-      if (qmOpenPreview) qmOpenPreview.onclick = () => postOverlaySettings({ action: "open_preview" });
+      if (qmOpenPreview) {
+        qmOpenPreview.onclick = () => {
+          if (isMacOverlay) {
+            if (!postMacOverlay({ type: "open_preview" })) {
+              try { window.open("/", "_blank", "noopener"); } catch (_) {}
+            }
+            return;
+          }
+          postOverlaySettings({ action: "open_preview" });
+        };
+      }
       const qmOpenLogs = document.getElementById("qmOpenLogs");
-      if (qmOpenLogs) qmOpenLogs.onclick = () => postOverlaySettings({ action: "open_logs" });
+      if (qmOpenLogs) {
+        qmOpenLogs.onclick = () => {
+          if (isMacOverlay) {
+            postMacOverlay({ type: "open_logs" });
+            return;
+          }
+          postOverlaySettings({ action: "open_logs" });
+        };
+      }
       const qmRevokeConsent = document.getElementById("qmRevokeConsent");
       if (qmRevokeConsent) {
         qmRevokeConsent.onclick = () => postOverlaySettings({ revoke_consent: true }, tr("toast.revoked"));
@@ -1952,6 +2058,7 @@
       const qmExit = document.getElementById("qmExit");
       if (qmExit) {
         qmExit.onclick = () => {
+          if (isMacOverlay) postMacOverlay({ type: "quit" });
           fetchWithTimeout("/api/overlay/shutdown", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -2187,6 +2294,21 @@
       let startSX = 0, startSY = 0, lastSX = 0, lastSY = 0, dragSeq = 0;
       let pendDx = 0, pendDy = 0, pendDragDone = false, dragInFlight = false;
       const pumpWinDrag = () => {
+        if (isMacOverlay) {
+          if (pendDx === 0 && pendDy === 0 && !pendDragDone) return;
+          const dx = pendDx, dy = pendDy, done = pendDragDone;
+          pendDx = 0; pendDy = 0; pendDragDone = false;
+          dragSeq += 1;
+          postMacOverlay({
+            type: "drag",
+            phase: done ? "end" : "move",
+            dx,
+            dy,
+            done,
+            seq: dragSeq,
+          });
+          return;
+        }
         if (dragInFlight || (overlayStateLoaded && !overlayState.available)) return;
         if (pendDx === 0 && pendDy === 0 && !pendDragDone) return;
         const dx = pendDx, dy = pendDy, done = pendDragDone;
@@ -2222,7 +2344,12 @@
         }
         startSX = lastSX = e.screenX;
         startSY = lastSY = e.screenY;
-        if (dragMoved) document.body.classList.add("dragging-ui");
+        if (dragMoved) {
+          document.body.classList.add("dragging-ui");
+          if (isMacOverlay) {
+            postMacOverlay({ type: "drag", phase: "start", button: e.button, source: "handle", dx: 0, dy: 0 });
+          }
+        }
         try { el.setPointerCapture(e.pointerId); } catch (_) {}
       };
       const moveWinDrag = (e) => {
@@ -2235,6 +2362,9 @@
           if (Math.hypot(e.screenX - startSX, e.screenY - startSY) < 5) return;
           dragMoved = true;
           document.body.classList.add("dragging-ui");
+          if (isMacOverlay) {
+            postMacOverlay({ type: "drag", phase: "start", button: dragBtn, source: "stage", dx: 0, dy: 0 });
+          }
         }
         const dx = e.screenX - lastSX, dy = e.screenY - lastSY;
         if (dx === 0 && dy === 0) return;
@@ -2286,6 +2416,21 @@
       let winResize = false, rSX = 0, rSY = 0, resizeSeq = 0;
       let pendDw = 0, pendDh = 0, pendResizeDone = false, resizeInFlight = false;
       const pumpWinResize = () => {
+        if (isMacOverlay) {
+          if (pendDw === 0 && pendDh === 0 && !pendResizeDone) return;
+          const dw = pendDw, dh = pendDh, done = pendResizeDone;
+          pendDw = 0; pendDh = 0; pendResizeDone = false;
+          resizeSeq += 1;
+          postMacOverlay({
+            type: "resize",
+            phase: done ? "end" : "move",
+            dw,
+            dh,
+            done,
+            seq: resizeSeq,
+          });
+          return;
+        }
         if (resizeInFlight) return;
         if (pendDw === 0 && pendDh === 0 && !pendResizeDone) return;
         const dw = pendDw, dh = pendDh, done = pendResizeDone;
@@ -2314,6 +2459,9 @@
         if (quickMenu.classList.contains("open")) setQuickMenuOpen(false, true);
         winResize = true; rSX = e.screenX; rSY = e.screenY;
         document.body.classList.add("dragging-ui");
+        if (isMacOverlay) {
+          postMacOverlay({ type: "resize", phase: "start", dw: 0, dh: 0 });
+        }
         try { resizeGrip.setPointerCapture(e.pointerId); } catch (_) {}
       });
       resizeGrip.addEventListener("pointermove", (e) => {

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import site
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -16,7 +18,7 @@ from typing import Optional
 
 from idlecrews import __version__
 from idlecrews.i18n import tr as _i18n_tr
-from idlecrews.paths import get_bundle_root, get_repo_root, is_frozen, set_debug_logging
+from idlecrews.paths import get_bundle_root, get_data_root, get_repo_root, is_frozen, set_debug_logging
 from idlecrews.server import IdleCrewsServer
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -72,6 +74,195 @@ def _is_idlecrews_running_on(bind_host: str, port: int) -> bool:
     return False
 
 
+def _find_mac_overlay_helper(repo_root: Path, bundle_root: Path) -> Optional[Path]:
+    """Locate the native macOS Swift overlay helper (`idlecrews-mac-overlay`) if installed."""
+    def _is_runnable(path: Path) -> bool:
+        try:
+            return path.is_file() and (sys.platform == "win32" or os.access(path, os.X_OK))
+        except OSError:
+            return False
+
+    env_override = (os.environ.get("IDLECREWS_MAC_OVERLAY_BIN") or "").strip()
+    if env_override:
+        cand = Path(env_override).expanduser()
+        if _is_runnable(cand):
+            return cand
+
+    which_bin = shutil.which("idlecrews-mac-overlay")
+    if which_bin:
+        cand = Path(which_bin)
+        if _is_runnable(cand):
+            return cand
+
+    candidates = [
+        bundle_root / "libexec" / "idlecrews-mac-overlay",
+        bundle_root / "bin" / "idlecrews-mac-overlay",
+        repo_root / "libexec" / "idlecrews-mac-overlay",
+        repo_root / "bin" / "idlecrews-mac-overlay",
+        Path(sys.prefix) / "libexec" / "idlecrews-mac-overlay",
+        Path(sys.prefix) / "bin" / "idlecrews-mac-overlay",
+        Path(sys.base_prefix) / "libexec" / "idlecrews-mac-overlay",
+    ]
+    for cand in candidates:
+        if _is_runnable(cand):
+            return cand
+    return None
+
+
+def _run_mac_overlay(
+    helper_bin: Path,
+    ui_dir: Path,
+    repo_root: Path,
+    bind_host: str,
+    port: int,
+    initial_mode: str,
+    respect_saved: bool,
+) -> int:
+    """Start the local HTTP/SSE backend and launch the zero-TCC native macOS Manual Overlay shell."""
+    chosen_port = port
+    last_err: Optional[OSError] = None
+    max_offsets = 1 if port == 0 else 9
+    cand_srv: Optional[IdleCrewsServer] = None
+
+    for offset in range(max_offsets):
+        cand_port = port + offset
+        if cand_port > 65535:
+            break
+        srv_try = IdleCrewsServer(
+            ui_dir=ui_dir,
+            host=bind_host,
+            port=cand_port,
+            initial_mode=initial_mode,
+            respect_saved_mode=respect_saved,
+        )
+        try:
+            srv_try.start_background()
+            cand_srv = srv_try
+            try:
+                if cand_srv._httpd is not None:
+                    chosen_port = int(cand_srv._httpd.server_address[1])
+                else:
+                    chosen_port = cand_port
+            except Exception:
+                chosen_port = cand_port
+            break
+        except OSError as exc:
+            last_err = exc
+            if cand_port > 0 and _is_idlecrews_running_on(bind_host, cand_port):
+                existing_url = _format_browser_url(bind_host, cand_port)
+                _safe_print(f"IdleCrews is already running at {existing_url}")
+                return 0
+            continue
+
+    if cand_srv is None:
+        _safe_print(
+            f"Could not bind {bind_host}:{port}-{chosen_port} ({last_err}). Close conflicting apps and try again.",
+            sys.stderr,
+        )
+        return 1
+
+    base_url = _format_browser_url(bind_host, chosen_port).rstrip("/")
+    overlay_url = f"{base_url}/?overlay=1&mac=1"
+    data_dir = get_data_root(repo_root)
+    stop_ev = threading.Event()
+    proc_holder: list[Optional[subprocess.Popen]] = [None]
+
+    def _request_shutdown() -> None:
+        stop_ev.set()
+        proc = proc_holder[0]
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        cand_srv.stop()
+
+    cand_srv._shutdown_cb = _request_shutdown
+
+    prev_sigterm = None
+    prev_sighup = None
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            signal.signal(
+                signal.SIGTERM,
+                lambda _s, _f: threading.Thread(target=_request_shutdown, daemon=True).start(),
+            )
+        except Exception:
+            prev_sigterm = None
+    if hasattr(signal, "SIGHUP"):
+        try:
+            cur_hup = signal.getsignal(signal.SIGHUP)
+            if cur_hup != signal.SIG_IGN:
+                prev_sighup = cur_hup
+                signal.signal(
+                    signal.SIGHUP,
+                    lambda _s, _f: threading.Thread(target=_request_shutdown, daemon=True).start(),
+                )
+        except Exception:
+            prev_sighup = None
+
+    cmd = [
+        str(helper_bin),
+        "--url",
+        overlay_url,
+        "--port",
+        str(chosen_port),
+        "--server-pid",
+        str(os.getpid()),
+        "--data-dir",
+        str(data_dir),
+    ]
+    _safe_print(f"IdleCrews macOS overlay running at {base_url}/ (mode={cand_srv.engine.mode}, 0 AI tokens)")
+
+    exit_code = 0
+    try:
+        proc = subprocess.Popen(cmd)
+        proc_holder[0] = proc
+        while not stop_ev.is_set():
+            rc = proc.poll()
+            if rc is not None:
+                exit_code = int(rc)
+                break
+            stop_ev.wait(timeout=0.15)
+        if stop_ev.is_set():
+            exit_code = 0
+    except KeyboardInterrupt:
+        _safe_print("\nIdleCrews stopped.")
+        exit_code = 0
+    except OSError as exc:
+        _safe_print(f"Could not launch macOS overlay helper '{helper_bin}': {exc}", sys.stderr)
+        exit_code = 1
+    finally:
+        stop_ev.set()
+        proc = proc_holder[0]
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        cand_srv.stop()
+        if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except Exception:
+                pass
+        if prev_sighup is not None and hasattr(signal, "SIGHUP"):
+            try:
+                signal.signal(signal.SIGHUP, prev_sighup)
+            except Exception:
+                pass
+
+    return exit_code
+
+
 def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str) -> int:
     import importlib.util
 
@@ -111,7 +302,7 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (loopback only by default)")
     parser.add_argument("--allow-lan", action="store_true", help="Allow binding to non-loopback interfaces (trusted LAN only)")
     parser.add_argument("--port", type=int, default=47821, help="HTTP port")
-    parser.add_argument("--overlay", action="store_true", help="Launch frameless transparent Windows overlay + tray")
+    parser.add_argument("--overlay", action="store_true", help="Launch frameless transparent desktop overlay (Windows tray or macOS native helper)")
     parser.add_argument("--preview", action="store_true", help="Launch in web browser preview instead of desktop overlay")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     parser.add_argument("--debug", action="store_true", help="Enable verbose local JSONL debug logs")
@@ -195,11 +386,16 @@ def main(argv=None) -> int:
     initial_mode = args.mode or "live"
     respect_saved = args.mode is None
 
-    # Double-clicking the standalone Windows IdleCrews.exe launches Desktop Overlay automatically
-    # unless the user explicitly requested --preview or --no-browser!
+    is_ssh = bool(os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION"))
+    is_headless_linux = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    mac_helper = _find_mac_overlay_helper(repo_root, bundle_root) if sys.platform == "darwin" else None
+
+    # Double-clicking the standalone Windows IdleCrews.exe (or running a Homebrew-installed macOS build
+    # with idlecrews-mac-overlay present) launches Desktop Overlay automatically unless --preview/--no-browser!
     launch_overlay = bool(
         args.overlay
         or (is_frozen() and sys.platform == "win32" and not args.preview and not args.no_browser)
+        or (sys.platform == "darwin" and mac_helper is not None and not args.preview and not args.no_browser and not is_ssh)
     )
     if launch_overlay:
         if sys.platform == "win32":
@@ -219,11 +415,26 @@ def main(argv=None) -> int:
                 initial_mode=initial_mode,
                 respect_saved_mode=respect_saved,
             ).run()
+        elif sys.platform == "darwin":
+            if mac_helper is not None:
+                return _run_mac_overlay(
+                    helper_bin=mac_helper,
+                    ui_dir=ui_dir,
+                    repo_root=repo_root,
+                    bind_host=bind_host,
+                    port=args.port,
+                    initial_mode=initial_mode,
+                    respect_saved=respect_saved,
+                )
+            _safe_print(
+                "Note: macOS overlay helper 'idlecrews-mac-overlay' not found; starting browser preview instead.",
+                sys.stderr,
+            )
         else:
-            _safe_print("Note: --overlay is Windows-only; starting cross-platform browser preview instead.", sys.stderr)
-
-    is_ssh = bool(os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION"))
-    is_headless_linux = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+            _safe_print(
+                "Note: --overlay is supported on Windows and macOS (with native helper); starting cross-platform browser preview instead.",
+                sys.stderr,
+            )
 
     def _open_browser_safe(target_url: str) -> None:
         try:
@@ -336,6 +547,8 @@ def main(argv=None) -> int:
                 except Exception:
                     pass
             cand_srv.stop()
+
+        cand_srv._shutdown_cb = _shutdown_async
 
         def _handle_sigterm(_signum, _frame) -> None:
             threading.Thread(target=_shutdown_async, daemon=True).start()

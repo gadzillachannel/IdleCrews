@@ -1,0 +1,61 @@
+# Homebrew Formula template for gadzillachannel/homebrew-tap (Formula/idlecrews.rb)
+# Rendered automatically by .github/workflows/release.yml when HOMEBREW_TAP_ENABLED=true.
+# Pure Python stdlib backend + single-file native Swift 0-TCC Manual Overlay (compiled with swiftc).
+
+class Idlecrews < Formula
+  desc "Zero-AI-token 3D mini-crew desktop companion & overlay for AI coding agents and local GPU workflows"
+  homepage "https://gadzillachannel.github.io/IdleCrews/"
+  url "https://github.com/gadzillachannel/IdleCrews/archive/refs/tags/v__VERSION__.tar.gz"
+  sha256 "__SHA256__"
+  license "GPL-3.0-or-later"
+
+  depends_on "python@3.12"
+
+  def install
+    libexec.install "src", "ui", "examples"
+
+    mac_helper = libexec/"idlecrews-mac-overlay"
+    if OS.mac? && (buildpath/"packaging/macos/overlay_mac.swift").exist?
+      swift_flags = [
+        "-O",
+        "-framework", "AppKit",
+        "-framework", "WebKit",
+        "-o", mac_helper.to_s,
+        (buildpath/"packaging/macos/overlay_mac.swift").to_s,
+      ]
+      if (buildpath/"packaging/macos/Info.plist").exist?
+        swift_flags += [
+          "-Xlinker", "-sectcreate",
+          "-Xlinker", "__TEXT",
+          "-Xlinker", "__info_plist",
+          "-Xlinker", (buildpath/"packaging/macos/Info.plist").to_s,
+        ]
+      end
+      system "swiftc", *swift_flags
+      chmod 0755, mac_helper
+    end
+
+    helper_export = mac_helper.exist? ? "\nexport IDLECREWS_MAC_OVERLAY_BIN=\"#{mac_helper}\"" : ""
+    (bin/"idlecrews").write <<~SH
+      #!/bin/bash
+      export PYTHONPATH="#{libexec}/src${PYTHONPATH:+:$PYTHONPATH}"
+      export PYTHONUTF8="1"#{helper_export}
+      exec "#{Formula["python@3.12"].opt_bin}/python3.12" -m idlecrews "$@"
+    SH
+    chmod 0755, bin/"idlecrews"
+  end
+
+  def caveats
+    <<~EOS
+      Run `idlecrews` to launch the floating macOS Manual Overlay (zero privacy permissions required),
+      or `idlecrews --preview` for browser / OBS mode (http://127.0.0.1:47821/?obs=1&fps=60).
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/idlecrews --version")
+    if OS.mac? && (libexec/"idlecrews-mac-overlay").exist?
+      assert_match version.to_s, shell_output("#{libexec}/idlecrews-mac-overlay --version")
+    end
+  end
+end

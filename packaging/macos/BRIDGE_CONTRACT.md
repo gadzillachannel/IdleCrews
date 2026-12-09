@@ -1,0 +1,63 @@
+# macOS Manual Overlay (`overlay_mac.swift`) — Bridge Contract
+
+This document defines the interface between the Python backend (`src/idlecrews/__main__.py`), the web UI (`ui/index.html`), and the single-file native Swift shell (`packaging/macos/overlay_mac.swift`) described in [`DEC-006`](../../docs/DECISIONS.md).
+
+## Design Invariants (Zero TCC Permissions)
+
+- **Zero macOS privacy prompts:** Must NOT call Screen Recording (`CGWindowListCreateImage` / `ScreenCaptureKit`) or Accessibility (`AXUIElement` / global `CGEventTap`).
+- **Menu Bar accessory app:** Call `NSApplication.shared.setActivationPolicy(.accessory)` so the overlay never adds a Dock icon or steals focus on launch.
+- **Native 32-bit RGBA transparency:** Use borderless transparent `NSPanel` (`isOpaque = false`, `backgroundColor = .clear`, `level = .floating`, `acceptsMouseMovedEvents = true`, `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]`) with `WKWebView` configured via `webView.setValue(false, forKey: "drawsBackground")`. (`acceptsMouseMovedEvents = true` ensures CSS `:hover` reveals the top-left `⋮⋮ Move` / `⚙️ Menu` dock and bottom-right resize grip even while the user's IDE remains the focused key window.)
+- **Optional embedded `Info.plist` for bare `swiftc` binaries:** If macOS enforces ATS or displays an unnamed helper process, link a minimal plist via `-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker packaging/macos/Info.plist` (`LSUIElement=true`, `NSAllowsLocalNetworking=true`) while still shipping a single Formula binary (no `.app` Cask quarantine).
+
+## 1. CLI Arguments (`__main__.py` → `idlecrews-mac-overlay`)
+
+`idlecrews` invokes the compiled helper binary as:
+
+```text
+idlecrews-mac-overlay \
+  --url http://127.0.0.1:<port>/?overlay=1&mac=1 \
+  --port <port> \
+  --server-pid <pid> \
+  --data-dir <app-data-dir>
+```
+
+Also support `--version` (prints version and exits `0`) for `brew test`.
+
+### Lifecycle & Orphan Prevention
+
+- Watch `--server-pid` (e.g., `DispatchSource.makeProcessSource(identifier: serverPid, eventMask: .exit)` or periodic `kill(pid, 0)`) and terminate cleanly if the Python parent exits.
+- When the user clicks **Quit IdleCrews** (Menu Bar or Quick Menu `✕ Exit`), exit cleanly (`NSApp.terminate(nil)`) — the Python launcher immediately stops `IdleCrewsServer` when the helper process exits, and Quick Menu `✕ Exit` also calls `POST /api/overlay/shutdown`.
+
+## 2. JS → Swift Bridge (`window.webkit.messageHandlers.idlecrewsOverlay`)
+
+Register a `WKScriptMessageHandler` named **`idlecrewsOverlay`** on `WKUserContentController`. All coordinates (`dx`, `dy`, `dw`, `dh`, `width`, `height`) are in CSS / Cocoa logical points (1x points, not Retina 2x pixels).
+
+| `type` | Payload Fields | Swift Action |
+| --- | --- | --- |
+| `"drag"` | `phase: "start" \| "move" \| "end"`, `dx`, `dy`, `button?`, `source?`, `done?`, `seq?` | On `"move"`, translate `panel.frame.origin` by `(origin.x + dx, origin.y - dy)` (AppKit Y is bottom-up). On `"end"`, clamp onto visible screen frame and save `config/overlay_mac.json`. |
+| `"resize"` | `phase: "start" \| "move" \| "end"`, `dw`, `dh`, `done?`, `seq?` | Keep top-left corner anchored: `newW = clamp(w + dw, 320, 1280)`, `newH = clamp(h + dh, 240, 960)`, adjust `origin.y -= (newH - oldH)`. Save on `"end"`. |
+| `"set_click_through"` | `enabled: Bool` | Set `panel.ignoresMouseEvents = enabled` and update Menu Bar checkmark. |
+| `"set_size_preset"` | `preset: "compact" \| "medium" \| "large"`, `width`, `height` | Resize panel to `(width, height)` keeping top-left anchored (clamped on screen) and persist `config/overlay_mac.json`. |
+| `"open_preview"` | — | Open `http://127.0.0.1:<port>/` in default browser via `NSWorkspace.shared.open`. |
+| `"open_logs"` | — | Reveal `<data-dir>/logs` in Finder via `NSWorkspace.shared.open`. |
+| `"quit"` | — | Exit cleanly (`NSApp.terminate(nil)`). |
+
+*(Note: `ui/index.html` also falls back to `window.webkit.messageHandlers.idlecrewsDrag` for `type === "drag"` if only the drag handler is registered.)*
+
+## 3. Swift → JS Sync (`window.__idlecrewsMacSync`)
+
+Whenever the user toggles **Click-Through**, picks a **Size Preset**, or chooses **Reset Position** from the macOS Menu Bar (`NSStatusItem`), call:
+
+```javascript
+window.__idlecrewsMacSync && window.__idlecrewsMacSync({
+  click_through: true,
+  width: 660,
+  height: 480
+});
+```
+
+This keeps the in-overlay Quick Menu toggles, size readout, and `body.click-through` hover suppression synchronized in real time.
+
+## 4. Persistence (`<data-dir>/config/overlay_mac.json`)
+
+Persist user-chosen window geometry atomically (`x`, `y`, `width`, `height`), clamping back into `NSScreen.main?.visibleFrame` on startup if external monitors were unplugged.

@@ -186,3 +186,57 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: release_files/*
+
+  # Optional Homebrew Tap auto-bump (gadzillachannel/homebrew-tap Formula/idlecrews.rb).
+  # Activates automatically once the tap repository exists and you configure:
+  #   Variables: HOMEBREW_TAP_ENABLED=true, HOMEBREW_TAP_REPO=gadzillachannel/homebrew-tap
+  #   Secret:    HOMEBREW_TAP_TOKEN (fine-grained PAT with Contents: Read & Write on the tap repo)
+  update-homebrew-tap:
+    needs: [build-artifacts, publish-github-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && vars.HOMEBREW_TAP_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute release tag tarball SHA256 & render Formula
+        id: formula
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAR_URL="https://github.com/${REPO_SLUG}/archive/refs/tags/v${REL_VER}.tar.gz"
+          curl -fsSL "$TAR_URL" -o release_tag.tar.gz
+          export TAR_SHA="$(sha256sum release_tag.tar.gz | awk '{print $1}')"
+          echo "sha256=${TAR_SHA}"
+          python3 - <<'PY'
+          import os, pathlib
+          tmpl = pathlib.Path("packaging/homebrew/idlecrews.rb.tmpl").read_text(encoding="utf-8")
+          rendered = tmpl.replace("__VERSION__", os.environ["REL_VER"]).replace("__SHA256__", os.environ["TAR_SHA"])
+          pathlib.Path("rendered_idlecrews.rb").write_text(rendered, encoding="utf-8")
+          PY
+
+      - name: Checkout Homebrew Tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO || 'gadzillachannel/homebrew-tap' }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Formula/idlecrews.rb and push
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p homebrew-tap/Formula
+          cp rendered_idlecrews.rb homebrew-tap/Formula/idlecrews.rb
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet Formula/idlecrews.rb && [ -z "$(git ls-files --others --exclude-standard Formula/idlecrews.rb)" ]; then
+            echo "Formula already up to date."
+            exit 0
+          fi
+          git add Formula/idlecrews.rb
+          git commit -m "idlecrews ${REL_VER}"
+          git push origin HEAD
