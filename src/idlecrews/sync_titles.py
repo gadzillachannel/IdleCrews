@@ -514,7 +514,11 @@ def _get_hook_host_instance_id() -> str:
                 except ValueError:
                     continue
                 lstart_s = "_".join(parts[2:7])
-                comm_s = os.path.basename(parts[7].strip()).lower()
+                raw_comm = parts[7].strip()
+                low_full = raw_comm.lower()
+                comm_s = os.path.basename(raw_comm).lower()
+                if "antigravity" in low_full and "antigravity" not in comm_s and "language_server" not in comm_s:
+                    comm_s = "antigravity"
                 ptab[pid_i] = (ppid_i, lstart_s, comm_s)
             cur = os.getppid()
             chosen_pid = 0

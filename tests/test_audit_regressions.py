@@ -641,6 +641,26 @@ if (!sawSqueeze) throw new Error("Expected progressive squeeze-through to engage
         )
         self.assertEqual(proc.returncode, 0, msg=f"Node lounge routing test failed:\n{proc.stderr}\n{proc.stdout}")
 
+    def test_macos_ps_antigravity_app_bundle_and_sighup_guard(self) -> None:
+        from idlecrews import sync_titles
+
+        fake_ps = (
+            "  101     1 Mon Dec  9 10:00:00 2026 /Applications/Antigravity.app/Contents/MacOS/Electron\n"
+            "  202   101 Mon Dec  9 10:00:01 2026 /Applications/Antigravity.app/Contents/Resources/app/language_server_macos_x64\n"
+            "  303   202 Mon Dec  9 10:00:02 2026 /bin/sh\n"
+        )
+        with mock.patch.object(sync_titles.sys, "platform", "darwin"), \
+             mock.patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": ""}, clear=False), \
+             mock.patch.object(sync_titles.os, "getppid", return_value=303), \
+             mock.patch("subprocess.check_output", return_value=fake_ps):
+            inst = sync_titles._get_hook_host_instance_id()
+        self.assertTrue(inst.startswith("posix:antigravity:101:"), f"Expected macOS bundle match, got {inst!r}")
+
+        # Verify __main__.py honors SIG_IGN (nohup safety) before installing SIGHUP shutdown handler
+        main_src = (ROOT / "src" / "idlecrews" / "__main__.py").read_text(encoding="utf-8")
+        self.assertIn('hasattr(signal, "SIGHUP")', main_src)
+        self.assertIn("signal.getsignal(signal.SIGHUP) != signal.SIG_IGN", main_src)
+
 
 if __name__ == "__main__":
     unittest.main()

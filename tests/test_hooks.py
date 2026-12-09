@@ -113,6 +113,74 @@ class HookScriptsTests(unittest.TestCase):
             cfg2 = json.loads(hooks_path.read_text(encoding="utf-8"))
             self.assertEqual(cfg2["hooks"], {})
 
+    def test_posix_fail_open_shell_wrapper_survives_missing_python_and_script(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        def _load(rel: str, name: str):
+            spec = importlib.util.spec_from_file_location(name, str(ROOT / rel))
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        cc = _load("examples/claude_code_hook.py", "_test_cc_posix")
+        cur = _load("examples/cursor_hook.py", "_test_cur_posix")
+        fake_py = "/opt/homebrew/Cellar/python@3.12/3.12.99/bin/python3"
+        fake_sc_cc = Path("/tmp/Idle Crews/claude_code_hook.py")
+        fake_sc_cur = Path("/tmp/Idle Crews/cursor_hook.py")
+
+        with mock.patch.object(cc.sys, "platform", "darwin"), mock.patch.object(cur.sys, "platform", "darwin"):
+            cmd_cc = cc._build_failopen_command(fake_sc_cc, fake_py)
+            cmd_shell = cur._build_failopen_command(fake_sc_cur, "beforeShellExecution", fake_py)
+            cmd_prompt = cur._build_failopen_command(fake_sc_cur, "beforeSubmitPrompt", fake_py)
+            cmd_after = cur._build_failopen_command(fake_sc_cur, "afterFileEdit", fake_py)
+
+        # POSIX wrapper must guard script existence, preserve HOOK_MARKER, and fail open on missing python binary too
+        self.assertIn("claude_code_hook.py", cmd_cc)
+        self.assertTrue(cmd_cc.startswith("[ -f ") and cmd_cc.endswith("|| true"))
+        self.assertIn("cursor_hook.py", cmd_shell)
+        self.assertIn('|| printf \'%s\\n\' \'{"permission": "allow"}\'', cmd_shell)
+        self.assertIn('|| printf \'%s\\n\' \'{"continue": true}\'', cmd_prompt)
+        self.assertTrue(cmd_after.endswith("|| true"))
+
+        # On POSIX runners (macOS / Linux CI), execute both missing-script AND missing-python cases in real /bin/sh!
+        if sys.platform != "win32":
+            with tempfile.TemporaryDirectory() as td:
+                real_cc = ROOT / "examples" / "claude_code_hook.py"
+                real_cur = ROOT / "examples" / "cursor_hook.py"
+                missing_py = str(Path(td) / "upgraded_away_python3")
+                missing_sc = Path(td) / "deleted_cursor_hook.py"
+
+                for cmd_run in (
+                    cc._build_failopen_command(real_cc, missing_py),
+                    cc._build_failopen_command(missing_sc, sys.executable),
+                ):
+                    r = subprocess.run(cmd_run, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+                    self.assertEqual(r.returncode, 0, f"Claude POSIX fail-open failed: {r.stderr}")
+
+                for ev_arg, expected in (
+                    ("beforeShellExecution", {"permission": "allow"}),
+                    ("beforeSubmitPrompt", {"continue": True}),
+                ):
+                    for cmd_run in (
+                        cur._build_failopen_command(real_cur, ev_arg, missing_py),
+                        cur._build_failopen_command(missing_sc, ev_arg, sys.executable),
+                    ):
+                        r = subprocess.run(cmd_run, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+                        self.assertEqual(r.returncode, 0, f"Cursor POSIX fail-open failed: {r.stderr}")
+                        self.assertEqual(json.loads(r.stdout.strip()), expected)
+
+                r_after = subprocess.run(
+                    cur._build_failopen_command(real_cur, "afterFileEdit", missing_py),
+                    shell=True,
+                    input="{}",
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(r_after.returncode, 0, r_after.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

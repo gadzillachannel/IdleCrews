@@ -34,6 +34,11 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn("+", pf.sanitize_detail("coding", "Call +1-555-123-4567 now"))
         self.assertNotIn("db.internal:5432", pf.sanitize_detail("coding", "Querying db.internal:5432"))
         self.assertNotIn("Alice", pf.sanitize_detail("coding", "Editing C:\\Users\\Alice\\.env"))
+        self.assertNotIn("Antigravity.app", pf.sanitize_detail("coding", "Inspecting /Applications/Antigravity.app/Contents/MacOS/Electron"))
+        self.assertNotIn("Visual Studio Code.app", pf.sanitize_detail("coding", "Opened /Applications/Visual Studio Code.app"))
+        self.assertNotIn("run.sh", pf.sanitize_detail("coding", "Running /Applications/Utilities/run.sh"))
+        # Normal prose mentioning Applications must NOT be over-redacted
+        self.assertIn("Applications", pf.sanitize_detail("coding", "Building Web Applications / APIs"))
 
     def test_project_and_subagent_redact_ips_ports_phones_and_keys(self) -> None:
         pf = self._make_pf("safe")

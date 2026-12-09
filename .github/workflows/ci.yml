@@ -124,6 +124,16 @@ jobs:
       - name: Verify static Web Demo build
         run: python scripts/build_web_demo.py --verify
 
+      - name: Verify wheel install & share/idlecrews assets (macOS & Linux)
+        if: runner.os != 'Windows' && matrix.python-version == '3.12'
+        run: |
+          python -m venv /tmp/ic_wheel_venv
+          /tmp/ic_wheel_venv/bin/python -m pip install --upgrade pip
+          /tmp/ic_wheel_venv/bin/pip install --no-deps .
+          /tmp/ic_wheel_venv/bin/idlecrews --version
+          /tmp/ic_wheel_venv/bin/python -c "import pathlib, sys; p = pathlib.Path(sys.prefix) / 'share' / 'idlecrews'; assert (p / 'ui' / 'index.html').is_file() and (p / 'examples' / 'claude_code_hook.py').is_file(); print('Cross-OS wheel assets OK:', p)"
+          rm -rf /tmp/ic_wheel_venv
+
   test-windows-overlay-deps-and-wheel:
     runs-on: windows-latest
     steps:

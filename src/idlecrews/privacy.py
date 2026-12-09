@@ -93,9 +93,10 @@ WIN_PATH_RE = re.compile(
     r"|[A-Za-z]:[\\/][^\s\"'<>|?*]+"
     r"|\\\\[^\s\\\"'<>|?*]+\\[^\s\\\"'<>|?*]+(?:\\[^\s\\\"'<>|?*]+)*"
     r"|~[\\/][^\s\"'<>|?*]+"
-    r"|/(?:Users|home|Volumes|private|Library|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^/\r\n\"'<>|?*]+\.[A-Za-z0-9]{1,8}"
+    r"|/Applications/[^/\r\n\"'<>|?*]+\.app(?:/[^\s\"'<>|?*]*)?"
+    r"|/(?:Users|home|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^/\r\n\"'<>|?*]+\.[A-Za-z0-9]{1,8}"
     r"|/(?:Users|home)/[^\s/\r\n\"'<>|?*]+(?:\s+[^\s/\r\n\"'<>|?*]+)?(?:/[^\s\"'<>|?*]+)*"
-    r"|/(?:Users|home|Volumes|private|Library|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^\s\"'<>|?*]+"
+    r"|/(?:Users|home|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^\s\"'<>|?*]+"
     r"|/(?:Users|home|Volumes|private|Library|var|etc|opt|tmp|mnt|srv)/[^\s\"'<>|?*]+"
 )
 HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{20,}\b")

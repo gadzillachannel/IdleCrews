@@ -281,9 +281,18 @@ def _resolve_hook_python() -> str:
 
 
 def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
-    """Wrap hook in a 1-line fail-open Python check so moving/deleting/locking IdleCrews ALWAYS exits 0!"""
+    """Wrap hook in a 1-line fail-open wrapper so moving/deleting IdleCrews (or upgrading Python on macOS) ALWAYS exits 0!"""
     py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
-    sp = str(script_path.resolve()).replace("\\", "/")
+    resolved_sp = str(script_path.resolve())
+    if sys.platform != "win32":
+        import shlex
+
+        py_q = shlex.quote(py)
+        sp_q = shlex.quote(resolved_sp)
+        return f"[ -f {sp_q} ] && {py_q} -S {sp_q} || true"
+    # On Windows, Claude Code may invoke hooks under Git Bash, PowerShell, or cmd.exe;
+    # keep the direct quoted Python wrapper shell-agnostic across Windows runners.
+    sp = resolved_sp.replace("\\", "/")
     py_q = py.replace("\\", "/")
     return (
         f'"{py_q}" -S -c '

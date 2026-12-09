@@ -236,15 +236,29 @@ def _resolve_hook_python() -> str:
 
 def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str = "") -> str:
     py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
-    sp = str(script_path.resolve()).replace("\\", "/")
-    py_q = py.replace("\\", "/")
+    resolved_sp = str(script_path.resolve())
     ev_low = event_arg.lower()
     if ev_low in ("beforeshellexecution", "beforemcpexecution"):
+        fb_json = '{"permission": "allow"}'
         fb_val = '{\\"permission\\": \\"allow\\"}'
     elif ev_low.startswith("before"):
+        fb_json = '{"continue": true}'
         fb_val = '{\\"continue\\": true}'
     else:
+        fb_json = ""
         fb_val = ""
+    if sys.platform != "win32":
+        import shlex
+
+        py_q = shlex.quote(py)
+        sp_q = shlex.quote(resolved_sp)
+        ev_q = shlex.quote(event_arg)
+        if fb_json:
+            return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || printf '%s\\n' '{fb_json}'"
+        return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || true"
+    # On Windows, keep direct quoted Python invocation shell-agnostic across cmd.exe / PowerShell / Git Bash.
+    sp = resolved_sp.replace("\\", "/")
+    py_q = py.replace("\\", "/")
     return (
         f'"{py_q}" -S -c '
         f'"import os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; f=\'{fb_val}\'; sys.argv=[p]+sys.argv[2:]; '

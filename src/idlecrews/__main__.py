@@ -324,6 +324,13 @@ def main(argv=None) -> int:
                 signal.signal(signal.SIGTERM, _handle_sigterm)
             except Exception:
                 pass
+        if hasattr(signal, "SIGHUP"):
+            try:
+                # Honor `nohup idlecrews &` (SIG_IGN), while cleanly shutting down on macOS Terminal.app close!
+                if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+                    signal.signal(signal.SIGHUP, _handle_sigterm)
+            except Exception:
+                pass
 
         try:
             server = cand_srv
