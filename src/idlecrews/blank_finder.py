@@ -1133,7 +1133,7 @@ def _build_edge_sats(
     grid_w: int = 160,
     grid_h: int = 90,
 ) -> Tuple[int, int, List[int], List[int], List[int]]:
-    """Build high-res anti-aliased 2D edge integral images (valid, busy, edge magnitude) in ~2 ms."""
+    """Build high-res anti-aliased 2D edge integral images (valid, busy, edge magnitude) in ~15 ms on 1440p."""
     gw = max(32, min(grid_w, gray_img.size[0]))
     gh = max(24, min(grid_h, gray_img.size[1]))
 

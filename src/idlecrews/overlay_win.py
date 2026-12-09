@@ -1507,6 +1507,7 @@ class WindowsOverlayApp:
                         time.sleep(0.03)
                         ex_temp = ex & ~win32con.WS_EX_NOACTIVATE
                         win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, ex_temp)
+                        win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
                         ok, err = self._swp_set_zorder(
                             self.hwnd,
                             win32con.HWND_TOPMOST,
@@ -1516,6 +1517,12 @@ class WindowsOverlayApp:
                         ex_now = win32gui.GetWindowLong(self.hwnd, win32con.GWL_EXSTYLE)
                         win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, (ex_now | win32con.WS_EX_NOACTIVATE) & ~win32con.WS_EX_APPWINDOW)
                         self._apply_layered_and_rgn()
+                        win32gui.RedrawWindow(
+                            self.hwnd,
+                            None,
+                            None,
+                            win32con.RDW_INVALIDATE | win32con.RDW_UPDATENOW | win32con.RDW_ALLCHILDREN,
+                        )
                         step = "C_hide_noact_cycle"
                         ex_after = win32gui.GetWindowLong(self.hwnd, win32con.GWL_EXSTYLE)
                     except Exception:

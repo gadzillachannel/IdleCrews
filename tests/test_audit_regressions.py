@@ -506,16 +506,30 @@ class BlankFinderAndPackagingRegressionTests(unittest.TestCase):
             "IntensiveWakeUpThrottling",
         ):
             self.assertIn(flag, src)
-        # _set_visible(True) must emit SW_SHOWNOACTIVATE unconditionally (not gated behind IsWindowVisible after SWP)
+        # _set_visible(True) and Step C reassert must emit SW_SHOWNOACTIVATE + RedrawWindow unconditionally
         set_vis_idx = src.index("def _set_visible(")
         set_vis_body = src[set_vis_idx : set_vis_idx + 1200]
         self.assertIn("SW_SHOWNOACTIVATE", set_vis_body)
+        self.assertIn("RedrawWindow", set_vis_body)
         self.assertLess(set_vis_body.index("SW_SHOWNOACTIVATE"), set_vis_body.index("_swp_set_zorder"))
 
-        # sync_titles.py must skip headless pythonw.exe -> agy.exe background bots
-        st_src = (ROOT / "src" / "idlecrews" / "sync_titles.py").read_text(encoding="utf-8")
-        self.assertIn('chosen_name == "agy.exe"', st_src)
-        self.assertIn("pythonw.exe", st_src)
+        step_c_idx = src.index("# Step C:")
+        step_c_end = src.index('step = "C_hide_noact_cycle"', step_c_idx)
+        step_c_body = src[step_c_idx:step_c_end]
+        self.assertIn("SW_SHOWNOACTIVATE", step_c_body)
+        self.assertIn("RedrawWindow", step_c_body)
+        self.assertLess(step_c_body.index("SW_SHOWNOACTIVATE"), step_c_body.index("_swp_set_zorder"))
+
+        # Behavioral test for sync_titles._should_skip_headless_agy_host()
+        import idlecrews.sync_titles as st_mod
+
+        # Headless background bots / scheduled services invoking agy.exe -> skip!
+        self.assertTrue(st_mod._should_skip_headless_agy_host("agy.exe", ["python.exe", "cmd.exe", "agy.exe", "pythonw.exe", "explorer.exe"]))
+        self.assertTrue(st_mod._should_skip_headless_agy_host("agy.exe", ["python.exe", "agy.exe", "svchost.exe", "services.exe"]))
+        # Win11 interactive WindowsTerminal.exe (DCOM-launched under svchost.exe) -> allow!
+        self.assertFalse(st_mod._should_skip_headless_agy_host("agy.exe", ["python.exe", "agy.exe", "pwsh.exe", "windowsterminal.exe", "svchost.exe"]))
+        # Real GUI Antigravity.exe -> always allow!
+        self.assertFalse(st_mod._should_skip_headless_agy_host("antigravity.exe", ["python.exe", "cmd.exe", "language_server.exe", "antigravity.exe", "explorer.exe"]))
 
     def test_crowded_lounge_flank_entry_and_exit_routing(self) -> None:
         node = shutil.which("node")

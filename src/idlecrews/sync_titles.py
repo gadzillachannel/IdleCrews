@@ -304,6 +304,38 @@ def _spawn_idlecrews_overlay() -> bool:
         return False
 
 
+def _should_skip_headless_agy_host(chosen_name: str, chain_names: list[str]) -> bool:
+    """Return True when `agy.exe` was spawned by a headless background bot/service rather than GUI Antigravity or an interactive terminal.
+
+    Note: On Windows 11, interactive `WindowsTerminal.exe` is launched by DCOM (`svchost.exe`), so an interactive
+    terminal/IDE ancestor overrides `svchost.exe`, whereas `pythonw.exe`/`wscript.exe`/`cscript.exe` are always headless!
+    """
+    low_chosen = (chosen_name or "").lower()
+    if low_chosen != "agy.exe":
+        return False
+    lows = [str(n or "").lower() for n in chain_names]
+    if any("antigravity" in n for n in lows):
+        return False
+    headless_script_hosts = {"pythonw.exe", "wscript.exe", "cscript.exe"}
+    if any(n in headless_script_hosts for n in lows):
+        return True
+    interactive_terminals = {
+        "windowsterminal.exe",
+        "wezterm-gui.exe",
+        "alacritty.exe",
+        "mintty.exe",
+        "warp.exe",
+        "conemu64.exe",
+        "code.exe",
+        "code - insiders.exe",
+        "cursor.exe",
+    }
+    if any(n in interactive_terminals for n in lows):
+        return False
+    service_hosts = {"svchost.exe", "taskeng.exe", "services.exe"}
+    return any(n in service_hosts for n in lows)
+
+
 def _get_hook_host_instance_id() -> str:
     """Return a stable unique ID for the current running Antigravity instance (< 1ms, works under `python -S`!).
 
@@ -388,12 +420,10 @@ def _get_hook_host_instance_id() -> str:
                         chosen_name = low
                     cur = ppid
 
-                # Do NOT auto-launch the desktop GUI overlay from headless background bots invoking `agy.exe`
-                # (e.g., startup pythonw/wscript/scheduled services running before Antigravity.exe GUI ever opens)!
-                if chosen_name == "agy.exe" and not any("antigravity" in n for n in chain_names):
-                    headless_hosts = {"pythonw.exe", "wscript.exe", "cscript.exe", "svchost.exe", "taskeng.exe", "services.exe"}
-                    if any(n in headless_hosts for n in chain_names):
-                        return ""
+                # Do NOT auto-launch the desktop GUI overlay from headless background bots/services invoking `agy.exe`
+                # (preserves interactive Win11 WindowsTerminal.exe -> agy.exe sessions launched via DCOM svchost.exe!)
+                if _should_skip_headless_agy_host(chosen_name, chain_names):
+                    return ""
 
                 # Fallback: grandparent (skips transient cmd.exe wrapper!)
                 if not chosen_pid:
