@@ -495,6 +495,28 @@ class BlankFinderAndPackagingRegressionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bwd.build_web_demo(ROOT)
 
+    def test_overlay_anti_freeze_flags_and_show_window_wake(self) -> None:
+        src = (ROOT / "src" / "idlecrews" / "overlay_win.py").read_text(encoding="utf-8")
+        for flag in (
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+            "CalculateNativeWinOcclusion",
+            "msEdgeSleepingTabs",
+            "IntensiveWakeUpThrottling",
+        ):
+            self.assertIn(flag, src)
+        # _set_visible(True) must emit SW_SHOWNOACTIVATE unconditionally (not gated behind IsWindowVisible after SWP)
+        set_vis_idx = src.index("def _set_visible(")
+        set_vis_body = src[set_vis_idx : set_vis_idx + 1200]
+        self.assertIn("SW_SHOWNOACTIVATE", set_vis_body)
+        self.assertLess(set_vis_body.index("SW_SHOWNOACTIVATE"), set_vis_body.index("_swp_set_zorder"))
+
+        # sync_titles.py must skip headless pythonw.exe -> agy.exe background bots
+        st_src = (ROOT / "src" / "idlecrews" / "sync_titles.py").read_text(encoding="utf-8")
+        self.assertIn('chosen_name == "agy.exe"', st_src)
+        self.assertIn("pythonw.exe", st_src)
+
     def test_crowded_lounge_flank_entry_and_exit_routing(self) -> None:
         node = shutil.which("node")
         if not node:

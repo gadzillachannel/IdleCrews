@@ -1103,14 +1103,14 @@ def _generate_dodge_candidates(
         xs = [int(round((x_min + x_max) * 0.5))]
     else:
         span_x = x_max - x_min
-        cols = 5 if span_x >= 480 else (4 if span_x >= 260 else 3)
+        cols = 9 if span_x >= 960 else (7 if span_x >= 560 else (5 if span_x >= 260 else 3))
         xs = [int(round(x_min + span_x * (i / float(cols - 1)))) for i in range(cols)]
 
     if y_max <= y_min + 24:
         ys = [int(round((y_min + y_max) * 0.5))]
     else:
         span_y = y_max - y_min
-        rows = 3 if span_y >= 160 else 2
+        rows = 5 if span_y >= 480 else (4 if span_y >= 280 else (3 if span_y >= 140 else 2))
         ys = [int(round(y_min + span_y * (j / float(rows - 1)))) for j in range(rows)]
 
     out: List[Tuple[int, int]] = []
@@ -1133,11 +1133,33 @@ def _build_edge_sats(
     grid_w: int = 160,
     grid_h: int = 90,
 ) -> Tuple[int, int, List[int], List[int], List[int]]:
-    """Build 2D integral images (valid count, sharp-edge busy count, edge magnitude) in ~1.5 ms."""
+    """Build high-res anti-aliased 2D edge integral images (valid, busy, edge magnitude) in ~2 ms."""
     gw = max(32, min(grid_w, gray_img.size[0]))
     gh = max(24, min(grid_h, gray_img.size[1]))
-    small = gray_img.resize((gw, gh))
-    pix = list(small.getdata())
+
+    # Compute crisp high-res text/UI edges BEFORE downsampling to gw x gh (prevents 12-16px IDE text on
+    # 1440p/4K monitors from blurring into flat gray when resized directly to 160x90!).
+    use_hi_edge = False
+    hi_epix: Optional[List[int]] = None
+    if Image is not None and ImageChops is not None and gray_img.size[0] >= gw * 2 and gray_img.size[1] >= gh * 2:
+        try:
+            mw = min(gray_img.size[0], gw * 4)
+            mh = min(gray_img.size[1], gh * 4)
+            resample_bi = getattr(getattr(Image, "Resampling", Image), "BILINEAR", 2)
+            resample_box = getattr(getattr(Image, "Resampling", Image), "BOX", 4)
+            mid = gray_img.resize((mw, mh), resample_bi)
+            dx_i = ImageChops.difference(mid.crop((0, 0, mw - 1, mh)), mid.crop((1, 0, mw, mh)))
+            dy_i = ImageChops.difference(mid.crop((0, 0, mw, mh - 1)), mid.crop((0, 1, mw, mh)))
+            edge_hi = ImageChops.lighter(
+                dx_i.crop((0, 0, mw - 1, mh - 1)),
+                dy_i.crop((0, 0, mw - 1, mh - 1)),
+            ).point(_HI_EDGE_LUT)
+            hi_epix = list(edge_hi.resize((gw, gh), resample_box).getdata())
+            use_hi_edge = True
+        except Exception:
+            use_hi_edge = False
+
+    pix = None if use_hi_edge else list(gray_img.resize((gw, gh)).getdata())
 
     stride = gw + 1
     sat_valid = [0] * ((gh + 1) * stride)
@@ -1172,14 +1194,22 @@ def _build_edge_sats(
                 if (dx * dx + dy * dy) <= 1.0:
                     inside_self = True
             if not inside_self:
-                p = pix[row_off + x]
-                pl = pix[row_off + (x - 1)] if x > 0 else p
-                pu = pix[prev_row_off + x]
-                emag = abs(p - pl) + abs(p - pu)
                 rv += 1
-                if emag >= 14:
-                    rb += 1
-                re += emag if emag < 64 else 64
+                if use_hi_edge and hi_epix is not None:
+                    ev = hi_epix[row_off + x]
+                    if ev >= 16:
+                        rb += 1
+                    em = ev >> 2
+                    re += em if em < 64 else 64
+                else:
+                    assert pix is not None
+                    p = pix[row_off + x]
+                    pl = pix[row_off + (x - 1)] if x > 0 else p
+                    pu = pix[prev_row_off + x]
+                    emag = abs(p - pl) + abs(p - pu)
+                    if emag >= 14:
+                        rb += 1
+                    re += emag if emag < 64 else 64
             idx = sat_row + x + 1
             up = sat_prev + x + 1
             sat_valid[idx] = sat_valid[up] + rv
@@ -1299,33 +1329,33 @@ def find_best_dodge_spot_in_image(
                 # Candidate mostly sits on our own current area -> slightly discourage vs fresh spots
                 clutter = 0.35
 
-        # Gentle corner/edge preference so dead-center crosshair/active text is avoided unless edges are crowded
+        # Gentle corner/edge preference without letting busy edges beat a spotless open interior pane
         ex = abs((dcx - wl) / float(mon_w) - 0.5) * 2.0
         ey = abs((dcy - wt) / float(mon_h) - 0.5) * 2.0
-        center_pen = max(0.0, 1.0 - (ex + ey) * 0.5) * 0.095
+        center_pen = max(0.0, 1.0 - (ex + ey) * 0.5) * 0.065
 
-        # Anti-A<->B variety + cursor push-direction alignment (playful bouncy-ball trajectory!)
+        # Tie-breaker variety + cursor push-direction alignment among similarly clean spots
+        # (never strong enough to push the overlay onto dense code/chat when a genuinely clean spot exists!)
         revisit_pen = 0.0
         if recent_spots:
             n_rec = len(recent_spots)
             for idx_r, (rx_p, ry_p) in enumerate(recent_spots):
                 d_prev = math.hypot(wx - rx_p, wy - ry_p)
                 if d_prev < max(260.0, min(vis_w, vis_h) * 0.55):
-                    # Most recent prior spot gets strongest penalty -> visits fresh corners instead of rigid A <-> B!
                     recency = (idx_r + 1) / float(n_rec)
-                    revisit_pen = max(revisit_pen, 0.36 * recency * (1.0 - d_prev / max(260.0, min(vis_w, vis_h) * 0.55)))
+                    revisit_pen = max(revisit_pen, 0.18 * recency * (1.0 - d_prev / max(260.0, min(vis_w, vis_h) * 0.55)))
 
         push_bonus = 0.0
         if recent_spots is not None and plen >= 8.0 and shift >= 1.0:
             move_ux, move_uy = (dcx - cur_dcx) / shift, (dcy - cur_dcy) / shift
-            push_bonus = 0.085 * (move_ux * push_ux + move_uy * push_uy)
+            push_bonus = 0.060 * (move_ux * push_ux + move_uy * push_uy)
 
         if tier <= 1:
-            # Balance least clutter (primary) + comfortably far from mouse + playful variety & kick direction
-            cost = clutter * 1.00 - dist_norm * 0.26 + center_pen + revisit_pen - push_bonus
+            # Cleanest blank space dominates; distance, corner preference, variety & push direction break ties!
+            cost = clutter * 1.85 - dist_norm * 0.16 + center_pen + revisit_pen - push_bonus
         else:
             # Tiny screen / huge overlay where cursor overlap is unavoidable: escape distance dominates!
-            cost = -dist_norm * 2.00 + clutter * 0.40 + center_pen + revisit_pen * 0.35
+            cost = -dist_norm * 2.00 + clutter * 0.55 + center_pen + revisit_pen * 0.35
 
         spot = DodgeSpot(wx=int(wx), wy=int(wy), clutter=round(clutter, 4), dist_px=round(dist_px, 1), tier=tier, used_vision=use_vision)
         prev = best_by_tier.get(tier)

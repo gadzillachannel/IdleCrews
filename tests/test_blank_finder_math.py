@@ -7,6 +7,7 @@ from idlecrews.blank_finder import (
     DEFAULT_HOST_EXES,
     DEFAULT_HOST_TITLES,
     _generate_dodge_candidates,
+    find_best_dodge_spot_in_image,
     find_blank_autofit_in_image,
     find_blank_in_image,
 )
@@ -101,6 +102,37 @@ class DodgeCandidateBoundsTests(unittest.TestCase):
             self.assertEqual(max(vis_rights), wr)
             self.assertEqual(min(vis_tops), wt)
             self.assertEqual(max(vis_bottoms), wb)
+
+    @unittest.skipIf(Image is None, "Pillow not installed")
+    def test_dodge_prefers_clean_pocket_over_busy_code_even_when_recently_visited(self) -> None:
+        # 2560x1392 dark IDE screen: dense noisy code EVERYWHERE except one clean pocket around x=1100..1950, y=50..850
+        work = (0, 0, 2560, 1392)
+        img = Image.new("L", (2560, 1392), color=24)
+        draw = ImageDraw.Draw(img)
+        for y in range(20, 1370, 14):
+            for x in range(20, 2540, 22):
+                if 1050 <= x <= 1980 and 20 <= y <= 860:
+                    continue  # Clean off-corner pocket (requires fine 9x5 grid!)
+                draw.rectangle([x, y, x + 12, y + 6], fill=215)
+
+        # Currently at far left (0..736), mouse pokes from left; even if the clean pocket was recently visited,
+        # clutter-first scoring MUST still land inside the spotless pocket instead of jumping onto dense noisy code!
+        cur_rect = (-10, 200, 726, 959)
+        spot = find_best_dodge_spot_in_image(
+            gray_img=img,
+            work_rect=work,
+            cur_rect=cur_rect,
+            mouse_pos=(350, 560),
+            side_crop=10,
+            top_crop=33,
+            bot_crop=10,
+            recent_spots=[(1150, 0)],
+        )
+        self.assertIsNotNone(spot)
+        assert spot is not None
+        self.assertLess(spot.clutter, 0.08, msg=f"Expected spotless pocket, got clutter={spot.clutter} at ({spot.wx},{spot.wy})")
+        self.assertGreaterEqual(spot.wx + 10, 950)
+        self.assertLessEqual(spot.wx + 726, 2100)
 
 
 if __name__ == "__main__":

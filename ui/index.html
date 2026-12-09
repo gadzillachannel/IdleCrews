@@ -2351,7 +2351,11 @@
       };
       window.addEventListener("blur", cancelActiveWinInteraction);
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden) cancelActiveWinInteraction();
+        if (document.hidden) {
+          cancelActiveWinInteraction();
+        } else if (qs.get("snapshot") !== "1" && (!activeEs || activeEs.readyState === 2)) {
+          connect();
+        }
       });
     })();
   </script>

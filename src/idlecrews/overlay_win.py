@@ -647,6 +647,7 @@ class WindowsOverlayApp:
             "available": True,
             "platform": "win32",
             "rev": self._state_rev,
+            "visible": bool(self._is_visible),
             "auto_blank": self.auto_blank,
             "user_placed": self._user_placed,
             "consented": self.consented,
@@ -1466,14 +1467,23 @@ class WindowsOverlayApp:
                 if do_reassert:
                     swp_flags |= win32con.SWP_SHOWWINDOW
 
-                # Step A: Atomically promote (and show directly into topmost band on reassert)
+                # Step A: Atomically promote (and explicitly send WM_SHOWWINDOW via SW_SHOWNOACTIVATE on reassert
+                # so Chromium/Edge's HWNDMessageHandler NEVER leaves the renderer stuck occluded/frozen!)
+                if do_reassert:
+                    try:
+                        win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
+                    except Exception:
+                        pass
                 ok, err = self._swp_set_zorder(self.hwnd, win32con.HWND_TOPMOST, swp_flags)
                 step = "A_direct"
                 if do_reassert:
                     try:
-                        if not win32gui.IsWindowVisible(self.hwnd):
-                            win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
-                            ok, err = self._swp_set_zorder(self.hwnd, win32con.HWND_TOPMOST, swp_flags)
+                        win32gui.RedrawWindow(
+                            self.hwnd,
+                            None,
+                            None,
+                            win32con.RDW_INVALIDATE | win32con.RDW_UPDATENOW | win32con.RDW_ALLCHILDREN,
+                        )
                     except Exception:
                         pass
 
@@ -1770,19 +1780,23 @@ class WindowsOverlayApp:
                 if show:
                     if win32gui.IsIconic(self.hwnd):
                         win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
-                    # Atomically show directly into the TOPMOST Z-band first (avoids non-topmost placement!)
+                    # Always emit WM_SHOWWINDOW(TRUE) via SW_SHOWNOACTIVATE when showing from SW_HIDE so Edge/Chromium's
+                    # compositor & renderer wake immediately instead of staying frozen/occluded, then lock into TOPMOST Z-band!
+                    win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
                     self._swp_set_zorder(
                         self.hwnd,
                         win32con.HWND_TOPMOST,
                         win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW,
                     )
-                    if not win32gui.IsWindowVisible(self.hwnd):
-                        win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
-                        self._swp_set_zorder(
+                    try:
+                        win32gui.RedrawWindow(
                             self.hwnd,
-                            win32con.HWND_TOPMOST,
-                            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW,
+                            None,
+                            None,
+                            win32con.RDW_INVALIDATE | win32con.RDW_UPDATENOW | win32con.RDW_ALLCHILDREN,
                         )
+                    except Exception:
+                        pass
                 else:
                     win32gui.ShowWindow(self.hwnd, win32con.SW_HIDE)
             except Exception:
@@ -3631,10 +3645,13 @@ class WindowsOverlayApp:
                 "--no-default-browser-check",
                 "--disable-background-mode",
                 "--disable-background-networking",
+                "--disable-background-timer-throttling",
+                "--disable-renderer-backgrounding",
+                "--disable-backgrounding-occluded-windows",
                 "--disable-component-update",
                 "--disable-sync",
                 "--no-pings",
-                "--disable-features=msEdgeShoppingUI,msWalletBuyNow,msEdgeSidebarV2",
+                "--disable-features=msEdgeShoppingUI,msWalletBuyNow,msEdgeSidebarV2,CalculateNativeWinOcclusion,msEdgeSleepingTabs,IntensiveWakeUpThrottling",
             ]
 
             self.hwnd = None

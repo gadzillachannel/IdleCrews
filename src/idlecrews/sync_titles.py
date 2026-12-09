@@ -374,6 +374,7 @@ def _get_hook_host_instance_id() -> str:
                 cur = os.getpid()
                 chosen_pid = 0
                 chosen_name = ""
+                chain_names = []
                 seen = set()
                 for _ in range(14):
                     if cur in seen or cur not in procs:
@@ -381,10 +382,18 @@ def _get_hook_host_instance_id() -> str:
                     seen.add(cur)
                     ppid, name = procs[cur]
                     low = name.lower()
+                    chain_names.append(low)
                     if "language_server" in low or "antigravity" in low or "agy" in low:
                         chosen_pid = cur
                         chosen_name = low
                     cur = ppid
+
+                # Do NOT auto-launch the desktop GUI overlay from headless background bots invoking `agy.exe`
+                # (e.g., startup pythonw/wscript/scheduled services running before Antigravity.exe GUI ever opens)!
+                if chosen_name == "agy.exe" and not any("antigravity" in n for n in chain_names):
+                    headless_hosts = {"pythonw.exe", "wscript.exe", "cscript.exe", "svchost.exe", "taskeng.exe", "services.exe"}
+                    if any(n in headless_hosts for n in chain_names):
+                        return ""
 
                 # Fallback: grandparent (skips transient cmd.exe wrapper!)
                 if not chosen_pid:
