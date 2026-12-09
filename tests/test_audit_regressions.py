@@ -342,14 +342,15 @@ class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
                 # Cold-started subagent linked via SQLite parent_conversation_id!
                 self.assertTrue(by_id[cid_sub].is_subagent)
                 self.assertEqual(by_id[cid_sub].parent_id, cid_cap)
-                # Server-restart SYSTEM_MESSAGE clears active_subagents cleanly
+                # Server-restart SYSTEM_MESSAGE clears active_subagents cleanly even with >1s whole-second ISO vs mtime skew
                 ad._tracks[cid_cap].active_subagents[cid_sub] = time.time()
                 ad._tracks[cid_cap].awaiting_peers.clear()
                 ad._tracks[cid_cap].turn_text_finished = True
+                skewed_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1.5))
                 with (brain / cid_cap / ".system_generated" / "logs" / "transcript.jsonl").open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps({
                         "type": "SYSTEM_MESSAGE",
-                        "created_at": now_iso,
+                        "created_at": skewed_iso,
                         "content": "The previous session terminated because the server restarted. All your subagents and background tasks have been stopped.",
                     }) + "\n")
                 ad._last_discover_at = 0.0
@@ -357,6 +358,7 @@ class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
                 crews2, _ = ad.poll()
                 by_id2 = {c.id: c for c in crews2}
                 self.assertEqual(by_id2[cid_cap].zone, "ready")
+                self.assertEqual(by_id2[cid_sub].zone, "ready")
                 self.assertEqual(ad._tracks[cid_cap].active_subagents, {})
 
     def test_claude_code_unicode_line_sep_system_reminder_and_bad_usage_ints(self) -> None:

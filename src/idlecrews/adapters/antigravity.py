@@ -1451,9 +1451,11 @@ class AntigravityAdapter(AgentAdapter):
                 track.active_subagents.clear()
                 track.active_bg_tasks.clear()
                 # Also retire any child tracks of this captain that were killed mid-turn by the server restart!
+                # Absorb whole-second ISO truncation & filesystem mtime skew on live restart notices.
+                restart_cutoff = (max(ev_ts, now) if is_live_ev else ev_ts) + 2.0
                 for cid_c, ctr in self._tracks.items():
                     if ctr.is_subagent and (ctr.parent_id == track.session_id or cid_c in stopped_ids):
-                        if ctr.updated_at <= ev_ts + 1.0:
+                        if ctr.updated_at <= restart_cutoff:
                             ctr.zone = "ready"
                             ctr.activity = "idle"
                             ctr.raw_detail = "Stopped by restart"
