@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>IdleCrews · Living 3D Agent Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%230f172a' stroke='%2338bdf8' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='12' fill='%2338bdf8'/%3E%3C/svg%3E" />
   <style>
     :root {
       --bg: #0b1120;
@@ -104,7 +105,7 @@
     @media (max-width: 760px) {
       .topbar { padding: 5px 7px; gap: 4px; }
       .topbar button, .topbar select { padding: 2.5px 5.5px; font-size: 10.5px; }
-      #btnOrbit, #btnDim, #btnRename, #btnOutfitTop, #btnShuffleTop { display: none; }
+      #btnOrbit, #btnDim, #btnOutfitTop, #btnShuffleTop { display: none; }
     }
     @media (max-width: 520px) {
       .topbar .brand { font-size: 11px; }
@@ -142,6 +143,15 @@
     body.chroma-key .rename-card,
     body.chroma-key .telemetry-drawer {
       box-shadow: none !important;
+    }
+    body.chroma-key .rename-backdrop,
+    body.chroma-key .consent-backdrop {
+      background: transparent !important;
+    }
+    body.overlay-mode .qm-foot-esc { display: none; }
+    body:not(.overlay-mode).demo-bar-shown .toast { bottom: 52px; }
+    @media (max-width: 520px) {
+      body:not(.overlay-mode).demo-bar-shown .toast { bottom: 72px; }
     }
 
     .overlay-pill {
@@ -252,6 +262,7 @@
       background: rgba(148, 163, 184, 0.35); border-radius: 999px;
     }
     .quick-menu.open { display: block; }
+    body:not(.overlay-mode) .quick-menu { top: 8px; right: 10px; left: auto; }
     .qm-hdr {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid rgba(148,163,184,0.16);
@@ -572,6 +583,7 @@
         <button id="btnOrbit" class="active">Auto-Orbit: ON</button>
         <button id="btnDim" class="active">Auto-Dim: ON</button>
         <button id="btnRename" data-i18n="top.rename">✏️ Rename</button>
+        <button id="btnMenuTop" data-i18n="dock.menu" data-i18n-title="dock.menu_title" title="Quick Menu &amp; Connect AI Tools">⚙️ Menu</button>
       </div>
     </div>
 
@@ -691,6 +703,11 @@
             <button type="button" class="qm-uitheme-btn" data-uitheme="dark" data-i18n="qm.theme_dark">🌙 Dark</button>
             <button type="button" class="qm-uitheme-btn" data-uitheme="light" data-i18n="qm.theme_light">☀️ Light</button>
           </div>
+          <div class="qm-seg qm-seg-3" style="margin-top:5px">
+            <button type="button" id="btnOrbitMenu" class="active">Auto-Orbit: ON</button>
+            <button type="button" id="btnDimMenu" class="active">Auto-Dim: ON</button>
+            <button type="button" id="btnRenameMenu" data-i18n="top.rename">✏️ Rename</button>
+          </div>
         </div>
 
         <div class="qm-sec">
@@ -777,7 +794,7 @@
           </div>
           <div class="qm-foot">
             <span id="qmFootLeft" data-i18n="qm.foot_left">Dodging paused while menu is open</span>
-            <span data-i18n="qm.foot_right">Esc to close</span>
+            <span class="qm-foot-esc" data-i18n="qm.foot_right">Esc to close</span>
           </div>
         </div>
       </div>
@@ -908,6 +925,7 @@
       if (isChroma) document.body.classList.add("chroma-key");
       if (isObs) document.body.classList.add("obs-mode");
       const overlayToken = (qs.get("ot") || "").trim();
+      const overlayPageId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
       const fetchWithTimeout = (url, opts = {}, timeoutMs = 4000) => {
         if (typeof AbortController === "undefined") {
@@ -969,7 +987,7 @@
         if (notifyBackend && isOverlay && (renamePausedDodge || (overlayState && overlayState.available))) {
           renamePausedDodge = false;
           lastMenuToggleTs = performance.now();
-          const stillOpen = quickMenu.classList.contains("open") || Boolean(consentModal && consentModal.classList.contains("open"));
+          const stillOpen = isAnyOverlayPanelOpen();
           fetchWithTimeout("/api/overlay/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1086,7 +1104,7 @@
           if (isObs || !lastSnap || !lastSnap.crews) return;
           const c = lastSnap.crews.find((x) => x.id === id);
           if (!c || c.zone !== "ready") return;
-          if (!isOverlay || c.source === "demo") {
+          if (!isOverlay || lastSnap.mode === "demo" || c.source === "demo") {
             if (ackAction === "sent_to_lounge") showToast(tr("toast.lounge_web", { name: c.name }));
             return;
           }
@@ -1349,15 +1367,17 @@
         syncCursorHookButton();
         syncStyleControls(styleState);
         if (typeof syncOverlayMenus === "function") syncOverlayMenus();
-        const bOrb = document.getElementById("btnOrbit");
-        if (bOrb) {
-          bOrb.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
-          bOrb.classList.toggle("active", Boolean(stage.autoOrbit));
+        for (const bOrb of [document.getElementById("btnOrbit"), document.getElementById("btnOrbitMenu")]) {
+          if (bOrb) {
+            bOrb.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
+            bOrb.classList.toggle("active", Boolean(stage.autoOrbit));
+          }
         }
-        const bDim = document.getElementById("btnDim");
-        if (bDim) {
-          bDim.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
-          bDim.classList.toggle("active", Boolean(stage.autoDim));
+        for (const bDim of [document.getElementById("btnDim"), document.getElementById("btnDimMenu")]) {
+          if (bDim) {
+            bDim.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
+            bDim.classList.toggle("active", Boolean(stage.autoDim));
+          }
         }
         const pmNow = (lastSnap && lastSnap.stats && lastSnap.stats.privacy_mode) || "safe";
         const logFile = (pmNow === "full" && lastSnap && lastSnap.telemetry && lastSnap.telemetry.log_file) || "logs/telemetry.jsonl";
@@ -1530,7 +1550,9 @@
         document.querySelectorAll(".qm-mode-btn").forEach((b) => b.classList.toggle("active", (b.dataset.mode === "demo") === isDemo));
         const qmDemoActs = document.getElementById("qmDemoActs");
         if (qmDemoActs) qmDemoActs.classList.toggle("show", isDemo);
-        demoBar.classList.toggle("show", isDemo && !isObs);
+        const showDemoBar = isDemo && !isObs;
+        demoBar.classList.toggle("show", showDemoBar);
+        document.body.classList.toggle("demo-bar-shown", showDemoBar);
 
         const pm = (snap.stats && snap.stats.privacy_mode) || "safe";
         document.querySelectorAll(".priv-btn, .qm-priv-btn").forEach((b) => b.classList.toggle("active", b.dataset.priv === pm));
@@ -1590,8 +1612,10 @@
         activeEs = es;
         es.onopen = () => {
           connDot.style.background = "#34d399";
-          if (sseHadOpen) {
-            handleServerRestart(serverBootId, Boolean(overlayState.click_through));
+          // Transient SSE reconnect with the SAME serverBootId must NOT kill Rename focus or flash SW_HIDE!
+          // Real restarts are detected cleanly via server_boot_id mismatch in applySnapshot() / cursor poll.
+          if (sseHadOpen && isOverlay) {
+            fetchOverlayState();
           }
           sseHadOpen = true;
         };
@@ -1646,7 +1670,7 @@
               const ct = Boolean(c.click_through);
               const inside = Boolean(c.inside);
               const cRev = typeof c.rev === "number" ? c.rev : null;
-              if (cRev === null || cRev >= lastOverlayRev) {
+              if (overlayStateLoaded && (cRev === null || cRev >= lastOverlayRev)) {
                 if (cRev !== null) lastOverlayRev = cRev;
                 let changed = false;
                 for (const k of ["auto_blank", "user_placed", "dodge_cursor", "auto_fit_size", "only_on_ai_apps", "auto_launch_with_antigravity", "click_through", "width", "height", "parked_luma", "dpr", "consented", "antigravity_installed"]) {
@@ -1660,18 +1684,22 @@
                   if ((styleState.theme || "auto") === "auto") applyUiTheme();
                 }
               }
-              // Bidirectional menu_open reconciliation so backend & DOM NEVER deadlock out of sync!
+              // Bidirectional menu_open reconciliation (includes Telemetry Drawer!) so backend & DOM NEVER deadlock out of sync!
               const menuAge = performance.now() - lastMenuToggleTs;
               const renameOpen = Boolean(renameModal && renameModal.classList.contains("open"));
               const consentOpen = Boolean(consentModal && consentModal.classList.contains("open"));
-              if (c.menu_open === false && quickMenu.classList.contains("open") && menuAge > 1200) {
+              const drawerOpen = Boolean(drawer && drawer.classList.contains("open"));
+              const anyUiOpen = quickMenu.classList.contains("open") || drawerOpen || renameOpen || consentOpen;
+              if (c.menu_open === false && quickMenu.classList.contains("open") && !drawerOpen && menuAge > 1200) {
                 setQuickMenuOpen(false, false);
-              } else if (((c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && !consentOpen) || (c.input_focus === true && !renameOpen)) && menuAge > 2000 && overlayState.available) {
+              } else if (!ct && c.menu_open === false && drawerOpen && !quickMenu.classList.contains("open") && menuAge > 1200 && overlayState.available) {
+                notifyOverlayPauseState();
+              } else if (((c.menu_open === true && !anyUiOpen) || (c.input_focus === true && !renameOpen)) && menuAge > 2000 && overlayState.available) {
                 lastMenuToggleTs = performance.now();
                 fetchWithTimeout("/api/overlay/settings", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ menu_open: quickMenu.classList.contains("open") || consentOpen, menu_seq: ++menuSeq, input_focus: false }),
+                  body: JSON.stringify({ menu_open: anyUiOpen, menu_seq: ++menuSeq, input_focus: false }),
                 }, 2500).catch(() => {});
               }
               const evList = Array.isArray(c.bounce_events) && c.bounce_events.length
@@ -1723,6 +1751,16 @@
             .catch(() => {})
             .finally(() => { cursorBusy = false; });
         }, 80);
+      }
+
+      // Refresh Browser Preview Telemetry Pill FPS/draw_ms every 2s even when SSE snapshot is idle!
+      if (!isOverlay && !isObs && qs.get("snapshot") !== "1") {
+        setInterval(() => {
+          if (document.hidden || !lastSnap) return;
+          const app = (lastSnap.telemetry && lastSnap.telemetry.idlecrews_app) || {};
+          const uiM = stage.getMetrics();
+          pillMetrics.textContent = `· ${app.backend_ram_mb || 0} MB · ${uiM.draw_ms} ms/f · ${uiM.fps} fps`;
+        }, 2000);
       }
 
       // Report UI draw_ms / fps back to telemetry log every 10s (bounded single-in-flight + timeout!)
@@ -1809,33 +1847,72 @@
       });
 
       const btnOrbit = document.getElementById("btnOrbit");
-      btnOrbit.onclick = () => {
+      const btnOrbitMenu = document.getElementById("btnOrbitMenu");
+      const toggleOrbitAction = () => {
         stage.setAutoOrbit(!stage.autoOrbit);
-        btnOrbit.classList.toggle("active", stage.autoOrbit);
-        btnOrbit.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
+        for (const b of [btnOrbit, btnOrbitMenu]) {
+          if (!b) continue;
+          b.classList.toggle("active", stage.autoOrbit);
+          b.textContent = tr(stage.autoOrbit ? "top.orbit_on" : "top.orbit_off");
+        }
       };
+      if (btnOrbit) btnOrbit.onclick = toggleOrbitAction;
+      if (btnOrbitMenu) btnOrbitMenu.onclick = toggleOrbitAction;
+
       const btnDim = document.getElementById("btnDim");
-      btnDim.onclick = () => {
+      const btnDimMenu = document.getElementById("btnDimMenu");
+      const toggleDimAction = () => {
         stage.setAutoDim(!stage.autoDim);
-        btnDim.classList.toggle("active", stage.autoDim);
-        btnDim.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
+        for (const b of [btnDim, btnDimMenu]) {
+          if (!b) continue;
+          b.classList.toggle("active", stage.autoDim);
+          b.textContent = tr(stage.autoDim ? "top.dim_on" : "top.dim_off");
+        }
       };
-      document.getElementById("btnRename").onclick = () => {
+      if (btnDim) btnDim.onclick = toggleDimAction;
+      if (btnDimMenu) btnDimMenu.onclick = toggleDimAction;
+
+      const triggerRenameAction = () => {
         if (!lastSnap || !lastSnap.crews || !lastSnap.crews.length) return;
         const fc = lastSnap.crews.find((c) => c.id === stage.focusedId) || lastSnap.crews[0];
+        if (quickMenu && quickMenu.classList.contains("open")) setQuickMenuOpen(false, false);
         promptRename(fc);
       };
+      document.getElementById("btnRename").onclick = triggerRenameAction;
+      const btnRenameMenu = document.getElementById("btnRenameMenu");
+      if (btnRenameMenu) btnRenameMenu.onclick = triggerRenameAction;
+
+      function isAnyOverlayPanelOpen() {
+        return Boolean(
+          (quickMenu && quickMenu.classList.contains("open"))
+          || (drawer && drawer.classList.contains("open"))
+          || (renameModal && renameModal.classList.contains("open"))
+          || (consentModal && consentModal.classList.contains("open"))
+        );
+      }
+      function notifyOverlayPauseState() {
+        if (!isOverlay || !overlayState || !overlayState.available) return;
+        lastMenuToggleTs = performance.now();
+        fetchWithTimeout("/api/overlay/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ menu_open: isAnyOverlayPanelOpen(), menu_seq: ++menuSeq }),
+        }, 2500).catch(() => {});
+      }
+
       document.getElementById("telemetryPill").onclick = () => {
         const isOpen = drawer.classList.toggle("open");
         document.body.classList.toggle("drawer-open", isOpen);
         if (isOpen) {
-          setQuickMenuOpen(false, true);
+          setQuickMenuOpen(false, false);
           if (lastSnap) renderTelemetryDrawer(lastSnap);
         }
+        notifyOverlayPauseState();
       };
       document.getElementById("btnCloseDrawer").onclick = () => {
         drawer.classList.remove("open");
         document.body.classList.remove("drawer-open");
+        notifyOverlayPauseState();
       };
 
       // --- Manual Drag Mode + In-Overlay Multi-Toggle Quick Menu + Consent Flow ---
@@ -1851,6 +1928,7 @@
       let lastMenuToggleTs = 0;
       let pendingConsentAction = "auto_blank";
       const btnBlankTop = document.getElementById("btnBlankTop");
+      const btnMenuTop = document.getElementById("btnMenuTop");
       const btnBlankMini = document.getElementById("btnBlankMini");
       const btnMenuMini = document.getElementById("btnMenuMini");
       const dragHandle = document.getElementById("dragHandle");
@@ -1875,8 +1953,9 @@
         const on = Boolean(overlayState.auto_blank);
         const pinned = Boolean(overlayState.auto_blank && overlayState.user_placed);
         const avail = Boolean(overlayState.available);
-        const hideDesktopCtrls = !avail;
-        btnBlankTop.style.display = avail ? "" : "none";
+        const hideDesktopCtrls = !(isOverlay && avail);
+        // Never show dead-end desktop Auto-Park button in Browser Preview (macOS/Linux/--preview)
+        btnBlankTop.style.display = (isOverlay && avail) ? "" : "none";
         if (dragHandle) dragHandle.style.display = hideDesktopCtrls ? "none" : "";
         if (btnBlankMini) btnBlankMini.style.display = hideDesktopCtrls ? "none" : "";
         if (resizeGrip) resizeGrip.style.display = hideDesktopCtrls ? "none" : "";
@@ -1893,13 +1972,13 @@
         const qmAutoLaunchRow = document.getElementById("qmAutoLaunch");
         if (qmAutoLaunchRow) {
           const showAg = !overlayStateLoaded || Boolean(overlayState.antigravity_installed || overlayState.auto_launch_with_antigravity);
-          qmAutoLaunchRow.classList.toggle("hidden", !showAg);
+          qmAutoLaunchRow.classList.toggle("hidden", hideDesktopCtrls || !showAg);
         }
         const qmRevokeBtn = document.getElementById("qmRevokeConsent");
         if (qmRevokeBtn) {
-          qmRevokeBtn.classList.toggle("hidden", !(avail && overlayState.consented));
+          qmRevokeBtn.classList.toggle("hidden", !(!hideDesktopCtrls && overlayState.consented));
         }
-        if (qmUnpinTag) qmUnpinTag.classList.toggle("show", pinned);
+        if (qmUnpinTag) qmUnpinTag.classList.toggle("show", !hideDesktopCtrls && pinned);
         syncCursorHookButton();
 
         document.querySelectorAll("#quickMenu .qm-row[data-setting]").forEach((row) => {
@@ -1932,14 +2011,9 @@
         if (!consentModal) return;
         const wasOpen = consentModal.classList.contains("open");
         consentModal.classList.add("open");
-        if (!wasOpen && overlayState && overlayState.available && !quickMenu.classList.contains("open")) {
+        if (!wasOpen && isOverlay && overlayState && overlayState.available && !quickMenu.classList.contains("open")) {
           consentPausedDodge = true;
-          lastMenuToggleTs = performance.now();
-          fetchWithTimeout("/api/overlay/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ menu_open: true, menu_seq: ++menuSeq }),
-          }, 2000).catch(() => {});
+          notifyOverlayPauseState();
         }
       }
       function closeConsentModal(notifyResume = true) {
@@ -1947,13 +2021,8 @@
         pendingConsentAction = "auto_blank";
         const resume = consentPausedDodge;
         consentPausedDodge = false;
-        if (notifyResume && resume && overlayState && overlayState.available && !quickMenu.classList.contains("open") && !(renameModal && renameModal.classList.contains("open"))) {
-          lastMenuToggleTs = performance.now();
-          fetchWithTimeout("/api/overlay/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
-          }, 2000).catch(() => {});
+        if (notifyResume && resume && isOverlay && overlayState && overlayState.available) {
+          notifyOverlayPauseState();
         }
       }
 
@@ -1995,6 +2064,10 @@
         return fetchJson("/api/overlay/state", {}, 3000)
           .then((st) => {
             if (st && typeof st.server_boot_id === "string" && st.server_boot_id) {
+              if (serverBootId && st.server_boot_id !== serverBootId) {
+                handleServerRestart(st.server_boot_id, Boolean(st.click_through));
+                return;
+              }
               serverBootId = st.server_boot_id;
             }
             applyOverlayPatch(st || {});
@@ -2013,28 +2086,26 @@
         quickMenu.classList.toggle("open", open);
         document.body.classList.toggle("menu-open", open);
         if (btnMenuMini) btnMenuMini.classList.toggle("on", open);
+        if (btnMenuTop) btnMenuTop.classList.toggle("active", open);
         if (open) {
           drawer.classList.remove("open");
           document.body.classList.remove("drawer-open");
-          fetchJson("/api/overlay/state", {}, 3000).then((st) => {
-            if (applyOverlayPatch(st)) syncOverlayMenus();
-          }).catch(() => {});
+          if (isOverlay) {
+            fetchJson("/api/overlay/state", {}, 3000).then((st) => {
+              if (applyOverlayPatch(st)) syncOverlayMenus();
+            }).catch(() => {});
+          }
           if (!window.__IDLECREWS_STATIC_DEMO__) refreshDetectedToolsPanel();
         }
-        if (notifyBackend && overlayState.available && wasOpen !== open) {
-          const seq = ++menuSeq;
-          fetchWithTimeout("/api/overlay/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ menu_open: Boolean(open), menu_seq: seq }),
-          }, 3000).catch(() => {});
+        if (notifyBackend && isOverlay && overlayState.available && wasOpen !== open) {
+          notifyOverlayPauseState();
         }
       }
 
       window.addEventListener("pagehide", () => {
         if (isOverlay && overlayState.available && navigator.sendBeacon) {
           try {
-            const payload = JSON.stringify({ menu_open: false, input_focus: false, menu_seq: ++menuSeq });
+            const payload = JSON.stringify({ menu_open: false, input_focus: false, menu_seq: 0, pagehide: true, page_id: overlayPageId });
             navigator.sendBeacon("/api/overlay/settings", new Blob([payload], { type: "application/json" }));
             if (winDrag && dragMoved) {
               const pDrag = JSON.stringify({ dx: pendDx, dy: pendDy, done: true, seq: ++dragSeq });
@@ -2050,6 +2121,12 @@
 
       if (btnMenuMini) {
         btnMenuMini.onclick = (e) => {
+          e.stopPropagation();
+          setQuickMenuOpen(!quickMenu.classList.contains("open"), true);
+        };
+      }
+      if (btnMenuTop) {
+        btnMenuTop.onclick = (e) => {
           e.stopPropagation();
           setQuickMenuOpen(!quickMenu.classList.contains("open"), true);
         };
@@ -2145,14 +2222,19 @@
           } else if (drawer.classList.contains("open")) {
             drawer.classList.remove("open");
             document.body.classList.remove("drawer-open");
+            notifyOverlayPauseState();
           }
         }
       });
       document.addEventListener("pointerdown", (e) => {
+        if (e.button === 2 && emptyStageCard && emptyStageCard.contains(e.target)) {
+          return; // Let emptyStageCard's contextmenu handler toggle Quick Menu cleanly!
+        }
         if (
           quickMenu.classList.contains("open")
           && !quickMenu.contains(e.target)
           && e.target !== btnMenuMini
+          && e.target !== btnMenuTop
           && !(consentModal && consentModal.contains(e.target))
           && !(renameModal && renameModal.contains(e.target))
         ) {
@@ -2180,6 +2262,7 @@
               inner_h: window.innerHeight,
               dpr: window.devicePixelRatio || 1,
               init: wantInit,
+              page_id: overlayPageId,
               overlay_token: overlayToken,
             }),
           }, 3000).then((r) => {
@@ -2493,6 +2576,9 @@
           stage.dragging = false;
           stage._downHitId = null;
         }
+        if (stage._activePointers) stage._activePointers.clear();
+        stage._primaryPointerId = null;
+        stage._pinchDist = 0;
         stage.setExternalPointer(-999, -999, false);
       };
       window.addEventListener("blur", cancelActiveWinInteraction);

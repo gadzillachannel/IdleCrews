@@ -49,6 +49,7 @@ class _PushEntry:
     expires_at: float
     expires_mono: float = 0.0
     use_mono: bool = True
+    decayed_at: Optional[float] = None
 
 
 class WebhookAdapter(AgentAdapter):
@@ -143,6 +144,7 @@ class WebhookAdapter(AgentAdapter):
                     if xs:
                         self._entries.pop(xs, None)
                         self._removed_at[xs] = now
+            self._prune_removed_at(now)
             return {"ok": True, "removed": cid}
 
         self._removed_at.pop(cid, None)
@@ -253,6 +255,11 @@ class WebhookAdapter(AgentAdapter):
                 key=lambda k: self._entries[k].expires_at if custom_now else self._entries[k].expires_mono,
             )
             self._entries.pop(oldest_k, None)
+        if source == "cursor" and not custom_now and not self._cursor_proc_seen:
+            if self._is_cursor_process_running() is True:
+                self._cursor_proc_seen = True
+                self._cursor_proc_miss = 0
+
         self._entries[cid] = _PushEntry(
             member=member,
             raw_name=raw_name,
@@ -291,6 +298,17 @@ class WebhookAdapter(AgentAdapter):
 
         return {"ok": True, "id": cid, "active_pushed": len(self._entries)}
 
+    def _prune_removed_at(self, now: float) -> None:
+        if not self._removed_at:
+            return
+        for rk, rts in list(self._removed_at.items()):
+            if (now - rts) > 600.0:
+                del self._removed_at[rk]
+        if len(self._removed_at) > 256:
+            oldest = sorted(self._removed_at.items(), key=lambda kv: kv[1])[: len(self._removed_at) - 256]
+            for rk, _ in oldest:
+                self._removed_at.pop(rk, None)
+
     def poll(self, now: Optional[float] = None) -> Tuple[List[CrewMember], List[CommPulse]]:
         custom_now = now is not None
         now = now if custom_now else time.time()
@@ -300,16 +318,11 @@ class WebhookAdapter(AgentAdapter):
             if ((now > v.expires_at) if (custom_now or not v.use_mono) else (mono > v.expires_mono))
         ]
         for k in expired:
-            del self._entries[k]
+            ent_exp = self._entries.pop(k, None)
+            if ent_exp is not None and not ent_exp.member.is_subagent:
+                self._retire_children(k, now)
 
-        if self._removed_at:
-            for rk, rts in list(self._removed_at.items()):
-                if (now - rts) > 600.0:
-                    del self._removed_at[rk]
-            if len(self._removed_at) > 256:
-                oldest = sorted(self._removed_at.items(), key=lambda kv: kv[1])[: len(self._removed_at) - 256]
-                for rk, _ in oldest:
-                    self._removed_at.pop(rk, None)
+        self._prune_removed_at(now)
 
         pulses = list(self._pending_pulses)
         self._pending_pulses.clear()
@@ -331,8 +344,25 @@ class WebhookAdapter(AgentAdapter):
                         self._cursor_proc_seen = False
                         self._cursor_proc_miss = 0
 
-        crews: List[CrewMember] = []
-        for cid_k, entry in list(self._entries.items()):
+        # Propagate active child subagent heartbeats to their parent captain so a captain waiting on a long-running
+        # subagent (>90s) never decays & prematurely kills its actively-working child!
+        for child_ent in self._entries.values():
+            if (
+                child_ent.member.is_subagent
+                and child_ent.member.parent_id
+                and child_ent.member.zone != "ready"
+                and (now - child_ent.member.updated_at) <= self.working_idle_decay_seconds
+            ):
+                cap_ent = self._entries.get(child_ent.member.parent_id)
+                if cap_ent is not None and cap_ent.member.zone != "ready":
+                    cap_ent.member.updated_at = max(cap_ent.member.updated_at, child_ent.member.updated_at)
+
+        # Pass 1: decay/retire entries safely before building output (prevents KeyError & ghost subagents!)
+        decayed_captains: List[str] = []
+        for cid_k in list(self._entries.keys()):
+            entry = self._entries.get(cid_k)
+            if entry is None:
+                continue
             if entry.member.zone == "briefing" and (now - entry.member.last_user_input_at) >= 2.2:
                 entry.member.zone = "working"
             eff_decay = (
@@ -351,17 +381,42 @@ class WebhookAdapter(AgentAdapter):
                 entry.member.zone = "ready"
                 entry.member.activity = "idle"
                 entry.raw_detail = "Ready at hub"
-                entry.member.updated_at = now
+                entry.decayed_at = now
                 if entry.member.is_subagent:
                     entry.expires_at = min(entry.expires_at, now + self.subagent_retire_seconds)
                     entry.expires_mono = min(entry.expires_mono, mono + self.subagent_retire_seconds)
+                else:
+                    decayed_captains.append(cid_k)
+
+        # When a captain decays to ready, transition any still-working child subagents cleanly to ready so they
+        # linger briefly for subagent_retire_seconds and then retire automatically (zero orphaned working subs, zero ghosts!).
+        if decayed_captains:
+            cap_set = set(decayed_captains)
+            for child_ent in self._entries.values():
+                if child_ent.member.is_subagent and child_ent.member.parent_id in cap_set:
+                    if child_ent.member.zone != "ready":
+                        child_ent.member.zone = "ready"
+                        child_ent.member.activity = "idle"
+                        child_ent.raw_detail = "Ready at hub"
+                        child_ent.decayed_at = now
+                        child_ent.expires_at = min(child_ent.expires_at, now + self.subagent_retire_seconds)
+                        child_ent.expires_mono = min(child_ent.expires_mono, mono + self.subagent_retire_seconds)
+
+        for cid_k in list(self._entries.keys()):
+            entry = self._entries.get(cid_k)
+            if entry is None:
+                continue
+            retire_ref = entry.decayed_at if entry.decayed_at is not None else entry.member.updated_at
             if (
                 entry.member.is_subagent
                 and entry.member.zone == "ready"
-                and (now - entry.member.updated_at) > self.subagent_retire_seconds
+                and (now - retire_ref) > self.subagent_retire_seconds
             ):
-                del self._entries[cid_k]
-                continue
+                self._entries.pop(cid_k, None)
+
+        # Pass 2: emit only surviving entries
+        crews: List[CrewMember] = []
+        for entry in list(self._entries.values()):
             m = CrewMember(**entry.member.to_dict())
             m.project = self.privacy.sanitize_project(entry.raw_project)
             m.name = self.privacy.sanitize_session_name(

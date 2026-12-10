@@ -132,22 +132,31 @@ def _verify_version_info_synced(version: str) -> None:
     while len(parts) < 4:
         parts.append(0)
     want_tuple = f"({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]})"
-    if f"filevers={want_tuple}" not in txt or f"StringStruct('ProductVersion', '{version}')" not in txt:
+    want_fv = f"{parts[0]}.{parts[1]}.{parts[2]}.{parts[3]}"
+    if (
+        f"filevers={want_tuple}" not in txt
+        or f"prodvers={want_tuple}" not in txt
+        or f"StringStruct('FileVersion', '{want_fv}')" not in txt
+        or f"StringStruct('ProductVersion', '{version}')" not in txt
+    ):
         raise RuntimeError(
-            f"packaging/version_info.txt is out of sync with __version__='{version}' (expected filevers={want_tuple} and ProductVersion='{version}')"
+            f"packaging/version_info.txt is out of sync with __version__='{version}' "
+            f"(expected filevers/prodvers={want_tuple}, FileVersion='{want_fv}', ProductVersion='{version}')"
         )
 
 
 def write_portable_zip(bundle_dir: Path, out_zip: Path) -> None:
     preview_bat = (
         "@echo off\r\n"
-        "cd /d \"%~dp0\"\r\n"
+        "pushd \"%~dp0\"\r\n"
         "if not exist \"%~dp0IdleCrews.exe\" (\r\n"
         "  echo [IdleCrews] Please EXTRACT the ZIP folder first before launching!\r\n"
         "  pause\r\n"
+        "  popd\r\n"
         "  exit /b 1\r\n"
         ")\r\n"
         "start \"\" \"%~dp0IdleCrews.exe\" --preview --mode demo\r\n"
+        "popd\r\n"
     ).encode("ascii")
 
     out_zip.parent.mkdir(parents=True, exist_ok=True)

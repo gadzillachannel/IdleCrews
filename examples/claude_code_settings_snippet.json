@@ -1,12 +1,12 @@
 {
-  "_comment": "Recommended: run `python examples/claude_code_hook.py --install` (Windows) or `python3 examples/claude_code_hook.py --install` (macOS/Linux) for automatic safe fail-open installation. IdleCrews also auto-detects Claude Code with ZERO hooks via ~/.claude/projects/.",
+  "_comment": "Recommended: run `python examples/claude_code_hook.py --install` (Windows) or `python3 examples/claude_code_hook.py --install` (macOS/Linux) for automatic safe fail-open installation (handles spaces, $, and missing Python). IdleCrews also auto-detects Claude Code with ZERO hooks via ~/.claude/projects/.",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }
@@ -89,7 +89,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -c \"import os,runpy,sys; p=sys.argv[1]; m='__main__'; sys.argv=[p]+sys.argv[2:]; exec('try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass')\" \"/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py\""
+            "command": "[ -f '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' ] && python3 -S '/ABSOLUTE/PATH/TO/IdleCrews/examples/claude_code_hook.py' || true"
           }
         ]
       }

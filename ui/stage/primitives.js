@@ -91,7 +91,7 @@
       : ACT_INFO.coding;
   }
 
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const clamp = (v, lo, hi) => (lo > hi ? (lo + hi) * 0.5 : (v < lo ? lo : v > hi ? hi : v));
   const lerp = (a, b, t) => a + (b - a) * t;
   const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
   const easeOut = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
@@ -106,16 +106,34 @@
     return Math.abs(h);
   }
 
+  const _graphemeSeg = (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function")
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+  const CLUSTER_EXT_RE = /[\u200d\ufe0e\ufe0f\u0e31\u0e33\u0e34-\u0e3a\u0e47-\u0e4e\u{1f3fb}-\u{1f3ff}\p{M}]/u;
+
   function trimLabel(s, max) {
-    const chars = Array.from(String(s || "").trim());
+    const raw = String(s || "").trim();
+    if (!raw) return "";
+    if (_graphemeSeg) {
+      const segs = Array.from(_graphemeSeg.segment(raw), (x) => x.segment);
+      if (segs.length <= max) return raw;
+      let end = Math.max(1, max - 1);
+      // Avoid splitting Thai sara-aa (\u0e32) immediately following a tone mark (\u0e48-\u0e4b)
+      if (end < segs.length && segs[end] === "\u0e32" && /[\u0e48-\u0e4b]$/.test(segs[end - 1])) {
+        end = Math.max(1, end - 1);
+      }
+      const cut = segs.slice(0, end).join("").replace(/[\u0e40-\u0e44.\s·\-&,:/|(…]+$/, "");
+      return `${cut || segs.slice(0, Math.max(1, max - 1)).join("").trim()}…`;
+    }
+    const chars = Array.from(raw);
     if (chars.length <= max) return chars.join("");
     let end = Math.max(1, max - 1);
-    // Only roll back a Thai cluster when the dropped next character is a combining mark (keeps complete ใหม่ / า / ำ & surrogate-pair emoji intact!)
-    if (end < chars.length && THAI_COMB_RE.test(chars[end])) {
-      while (end > 0 && THAI_COMB_RE.test(chars[end - 1])) end--;
+    while (end > 0 && end < chars.length && (CLUSTER_EXT_RE.test(chars[end]) || chars[end - 1] === "\u200d" || (chars[end] === "\u0e32" && /[\u0e48-\u0e4b]/.test(chars[end - 1])))) {
+      end--;
+      while (end > 0 && (CLUSTER_EXT_RE.test(chars[end - 1]) || chars[end - 1] === "\u200d")) end--;
       if (end > 0) end--;
     }
-    const cut = chars.slice(0, end).join("").replace(/[\u0e40-\u0e44.\s·\-&,:/|(…]+$/, "");
+    const cut = chars.slice(0, end).join("").replace(/[\u0e40-\u0e44.\s·\-&,:/|(…\u200d]+$/, "");
     return `${cut || chars.slice(0, Math.max(1, max - 1)).join("").trim()}…`;
   }
 

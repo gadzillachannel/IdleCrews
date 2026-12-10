@@ -281,6 +281,12 @@ def focus_ai_window(
         try:
             if not win32gui.IsWindowVisible(hwnd) or _is_window_cloaked(hwnd):
                 return True
+            if win32gui.GetWindow(hwnd, 4):  # GW_OWNER != 0 -> owned dialog/popup, not main IDE window
+                return True
+            if not win32gui.IsIconic(hwnd):
+                rl, rt, rr, rb = win32gui.GetWindowRect(hwnd)
+                if (rr - rl) < 500 or (rb - rt) < 350:
+                    return True
             title = win32gui.GetWindowText(hwnd) or ""
             if "IdleCrews ·" in title or "IdleCrews Overlay ·" in title:
                 return True
@@ -1013,9 +1019,13 @@ def find_blank_autofit_in_image(
     target_window: str = "screen",
     max_std_dev: float = 9.5,
     margin: int = 12,
+    min_w: int = 352,
+    min_h: int = 268,
 ) -> Optional[BlankSpot]:
-    """Find the LARGEST clean blank zone (from 1240x960 down to 360x288) — maximize size first, shrink ONLY if forced!"""
+    """Find the LARGEST clean blank zone (from 1120x960 down to DPI-scaled min_w x min_h) — maximize size first, shrink ONLY if forced!"""
     for w, h in AUTOFIT_TIERS:
+        if w < min_w or h < min_h:
+            continue
         spot = find_blank_in_image(
             gray_img=gray_img,
             origin_x=origin_x,
@@ -1043,6 +1053,8 @@ def find_best_blank_spot_autofit(
     exclude_rect: Optional[Tuple[int, int, int, int]] = None,
     title_keywords: Tuple[str, ...] = DEFAULT_HOST_TITLES,
     max_std_dev: float = 11.0,
+    min_w: int = 352,
+    min_h: int = 268,
 ) -> Optional[BlankSpot]:
     """Live Windows Auto-Fit scanner: grabs target IDE once and picks the largest clean blank pocket."""
     if ImageGrab is None:
@@ -1053,7 +1065,7 @@ def find_best_blank_spot_autofit(
     wl, wt, wr, wb, title = win
     bot_inset = max(110, min(160, int((wb - wt) * 0.12)))
     crop_l, crop_t, crop_r, crop_b = _clamp_crop_to_monitor_work(wl + 16, wt + 52, wr - 16, wb - bot_inset)
-    if (crop_r - crop_l) < 460 or (crop_b - crop_t) < 340:
+    if (crop_r - crop_l) < max(460, min_w) or (crop_b - crop_t) < max(340, min_h):
         return None
     try:
         img = ImageGrab.grab(bbox=(crop_l, crop_t, crop_r, crop_b), all_screens=True).convert("L")
@@ -1066,6 +1078,8 @@ def find_best_blank_spot_autofit(
         exclude_rect=exclude_rect,
         target_window=title,
         max_std_dev=max_std_dev,
+        min_w=min_w,
+        min_h=min_h,
     )
 
 
@@ -1531,6 +1545,7 @@ class BlankPersistenceTracker:
         self.samples = 0
         self.last_ring_health = RingHealth()
         self.ranked_anchors = []
+        self._last_gray_capture = None
         self._recent_spots.clear()
         self._recent_rects.clear()
 
@@ -1594,6 +1609,7 @@ class BlankPersistenceTracker:
         self.samples = 0
         self.last_ring_health = RingHealth()
         self.ranked_anchors = []
+        self._last_gray_capture = None
         self._recent_spots.clear()
         self._recent_rects.clear()
 
@@ -2731,6 +2747,8 @@ class BlankPersistenceTracker:
         auto_fit: bool = True,
         target_window: str = "Antigravity",
         max_anchors: int = 3,
+        min_w: int = 352,
+        min_h: int = 268,
     ) -> List[RankedAnchor]:
         """Maintain the top 1..3 spatially distinct long-term blank anchors (#1 Primary Home -> #2 Backup -> #3 Backup).
 
@@ -2749,11 +2767,11 @@ class BlankPersistenceTracker:
         stride, sat_cost, sat_chg, sat_seen, sat_streak, sat_luma, sat_long = self._build_sats(fresh_only=False)
         candidates: List[Tuple[float, RankedAnchor]] = []
 
-        # Sample candidate boxes on a clean coarse grid (fast ~0.4 ms)
+        # Sample candidate boxes on a clean coarse grid (respecting DPI-scaled min_w/min_h floor!)
         if auto_fit:
-            sizes = [(w, h) for w, h in AUTOFIT_TIERS if w <= cw and h <= ch][:6]
+            sizes = [(w, h) for w, h in AUTOFIT_TIERS if min_w <= w <= cw and min_h <= h <= ch]
             if not sizes:
-                sizes = [(min(cw, overlay_w), min(ch, overlay_h))]
+                sizes = [(min(cw, max(min_w, overlay_w)), min(ch, max(min_h, overlay_h)))]
         else:
             sizes = [(overlay_w, overlay_h)]
 
@@ -2871,6 +2889,9 @@ class BlankPersistenceTracker:
                             ]
                         break
             self.ranked_anchors = chosen
+        else:
+            # Never retain stale anchors from an old size preset when no clean anchor fits the new size!
+            self.ranked_anchors = []
         return self.ranked_anchors
 
     def pick_home_return_spot(

@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
 
     runs-on: ${{ matrix.os }}
 
@@ -124,14 +124,64 @@ jobs:
       - name: Verify static Web Demo build
         run: python scripts/build_web_demo.py --verify
 
-      - name: Verify wheel install & share/idlecrews assets (macOS & Linux)
+      - name: Verify 4-file version consistency
+        run: |
+          python -c "
+          import pathlib, re, sys
+          sys.path.insert(0, 'src')
+          import idlecrews
+          v = idlecrews.__version__
+          q = chr(34)
+          pj = pathlib.Path('pyproject.toml').read_text(encoding='utf-8')
+          m = re.search(r'(?m)^version\s*=\s*' + q + r'([^' + q + r']+)' + q, pj)
+          assert m and m.group(1) == v, f'pyproject.toml != {v}'
+          vi = pathlib.Path('packaging/version_info.txt').read_text(encoding='utf-8')
+          parts = [int(x) for x in v.split('-', 1)[0].split('.') if x.isdigit()]
+          while len(parts) < 4: parts.append(0)
+          vt = f'({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]})'
+          fv = f'{parts[0]}.{parts[1]}.{parts[2]}.{parts[3]}'
+          assert f'filevers={vt}' in vi and f'prodvers={vt}' in vi, f'version_info tuple mismatch {vt}'
+          assert ('FileVersion' + chr(39) + ', ' + chr(39) + fv + chr(39)) in vi, f'FileVersion != {fv}'
+          assert ('ProductVersion' + chr(39) + ', ' + chr(39) + v + chr(39)) in vi, f'ProductVersion != {v}'
+          iss = pathlib.Path('packaging/IdleCrews.iss').read_text(encoding='utf-8')
+          assert f'#define AppVersion {q}{v}{q}' in iss, f'IdleCrews.iss != {v}'
+          print('4-file version sync OK:', v)
+          "
+
+      - name: Verify wheel install & live boot outside repo (macOS & Linux)
         if: runner.os != 'Windows' && matrix.python-version == '3.12'
         run: |
           python -m venv /tmp/ic_wheel_venv
           /tmp/ic_wheel_venv/bin/python -m pip install --upgrade pip
           /tmp/ic_wheel_venv/bin/pip install --no-deps .
-          /tmp/ic_wheel_venv/bin/idlecrews --version
-          /tmp/ic_wheel_venv/bin/python -c "import pathlib, sys; p = pathlib.Path(sys.prefix) / 'share' / 'idlecrews'; assert (p / 'ui' / 'index.html').is_file() and (p / 'examples' / 'claude_code_hook.py').is_file(); print('Cross-OS wheel assets OK:', p)"
+          (cd /tmp && /tmp/ic_wheel_venv/bin/idlecrews --version)
+          /tmp/ic_wheel_venv/bin/python -c "
+          import json, os, pathlib, subprocess, sysconfig, tempfile, time, urllib.request
+          p = pathlib.Path(sysconfig.get_path('data')) / 'share' / 'idlecrews'
+          assert (p / 'ui' / 'index.html').is_file() and (p / 'examples' / 'cursor_hook.py').is_file(), f'Missing share assets at {p}'
+          env = os.environ.copy()
+          env['IDLECREWS_DATA_DIR'] = tempfile.mkdtemp(prefix='ic_wheel_ci_')
+          proc = subprocess.Popen(['/tmp/ic_wheel_venv/bin/idlecrews', '--mode', 'demo', '--no-browser', '--port', '47843'], cwd='/tmp', env=env)
+          try:
+              ok = False
+              for _ in range(40):
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:47843/api/state', timeout=1.0) as r:
+                          st = json.loads(r.read().decode('utf-8'))
+                          assert r.status == 200 and len(st.get('crews', [])) >= 3
+                          ok = True
+                          break
+                  except Exception:
+                      time.sleep(0.25)
+              assert ok, 'Wheel idlecrews failed live boot outside repo!'
+              print('Cross-OS wheel live boot outside repo PASSED:', p)
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          "
           rm -rf /tmp/ic_wheel_venv
 
   test-windows-overlay-deps-and-wheel:

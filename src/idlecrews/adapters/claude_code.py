@@ -38,6 +38,7 @@ _TOOL_ACTIVITY_RULES: Tuple[Tuple[str, CrewActivity], ...] = (
     ("notebookedit", "coding"),
     ("edit", "coding"),
     ("write", "coding"),
+    ("killshell", "terminal"),
     ("bash", "terminal"),
     ("websearch", "web"),
     ("webfetch", "web"),
@@ -152,6 +153,7 @@ class _ClaudeTrack:
     tasks_map: Dict[str, str] = field(default_factory=dict)
     task_seq: int = 0
     saw_assistant_text: bool = False
+    sensitive_prompt: bool = False
 
 
 def _is_utility_sidechain_name(fname: str) -> bool:
@@ -312,12 +314,18 @@ class ClaudeCodeAdapter(AgentAdapter):
         if ev_type == "summary":
             summ = str(ev.get("summary") or "").strip()
             if summ:
-                track.title = summ[:80]
+                if self.privacy.is_sensitive_text(summ):
+                    track.sensitive_prompt = True
+                elif not track.sensitive_prompt:
+                    track.title = summ[:80]
             return
         if ev_type == "ai-title":
             ait = str(ev.get("aiTitle") or ev.get("title") or "").strip()
             if ait:
-                track.title = ait[:80]
+                if self.privacy.is_sensitive_text(ait):
+                    track.sensitive_prompt = True
+                elif not track.sensitive_prompt:
+                    track.title = ait[:80]
             return
 
         if ev_type == "user":
@@ -375,7 +383,9 @@ class ClaudeCodeAdapter(AgentAdapter):
                 track.raw_detail = "Finished & ready at hub"
                 track.updated_at = max(track.updated_at, ts)
                 return
-            if not track.title:
+            if self.privacy.is_sensitive_text(text_snip):
+                track.sensitive_prompt = True
+            elif not track.title:
                 first_line = text_snip.splitlines()[0].strip()
                 if first_line and not first_line.startswith("<"):
                     track.title = first_line[:64]
@@ -388,6 +398,11 @@ class ClaudeCodeAdapter(AgentAdapter):
             track.turn_steps = 1
             track.saw_assistant_text = False
             track.pending_tool_ids.clear()
+            track.tasks_map.clear()
+            track.task_seq = 0
+            track.progress_pct = None
+            track.progress_done = 0
+            track.progress_total = 0
             return
 
         if ev_type == "system":
@@ -537,7 +552,21 @@ class ClaudeCodeAdapter(AgentAdapter):
     def _read_incremental(self, track: _ClaudeTrack, size: int, mtime: float, now: float) -> None:
         if size < track.offset:
             track.offset = 0
-        if size == track.offset and mtime <= track.last_mtime:
+            track.tasks_done = 0
+            track.pending_tool_ids.clear()
+            track.tasks_map.clear()
+            track.task_seq = 0
+            track.seen_msg_usage.clear()
+            track.total_input_tokens = 0
+            track.total_output_tokens = 0
+            track.total_cache_read_tokens = 0
+            track.context_tokens = 0
+            track.progress_pct = None
+            track.progress_done = 0
+            track.progress_total = 0
+            track.turn_steps = 0
+            track.saw_assistant_text = False
+        if size == track.last_size and mtime <= track.last_mtime and track.last_size > 0:
             return
         track.last_mtime = mtime
         track.last_size = size
@@ -606,11 +635,17 @@ class ClaudeCodeAdapter(AgentAdapter):
                 if hev_t == "summary":
                     hs = str(hev.get("summary") or "").strip()
                     if hs:
-                        track.title = hs[:80]
+                        if self.privacy.is_sensitive_text(hs):
+                            track.sensitive_prompt = True
+                        elif not track.sensitive_prompt:
+                            track.title = hs[:80]
                 elif hev_t == "ai-title":
                     ha = str(hev.get("aiTitle") or hev.get("title") or "").strip()
                     if ha:
-                        track.title = ha[:80]
+                        if self.privacy.is_sensitive_text(ha):
+                            track.sensitive_prompt = True
+                        elif not track.sensitive_prompt:
+                            track.title = ha[:80]
         if not valid:
             return
         for raw_line in valid.decode("utf-8", errors="replace").split("\n"):
@@ -652,9 +687,14 @@ class ClaudeCodeAdapter(AgentAdapter):
                     self._tracks[cid] = tr
                 self._read_incremental(tr, size, mtime, now)
             # Prune tracks whose files vanished or aged out
+            active_sub_parents = {
+                tr_s.parent_crew_id
+                for tr_s in self._tracks.values()
+                if tr_s.is_subagent and tr_s.parent_crew_id and tr_s.zone != "ready" and (now - tr_s.updated_at) <= self.idle_decay_seconds
+            }
             for cid in list(self._tracks.keys()):
                 tr_c = self._tracks[cid]
-                if not tr_c.path.exists() or (cid not in seen_ids and (now - tr_c.updated_at) > self.lookback_seconds):
+                if not tr_c.path.exists() or (cid not in seen_ids and cid not in active_sub_parents and (now - tr_c.updated_at) > self.lookback_seconds):
                     del self._tracks[cid]
         else:
             # Fast stat check on already-tracked active files
@@ -670,9 +710,16 @@ class ClaudeCodeAdapter(AgentAdapter):
 
         crews: List[CrewMember] = []
         active_caps = set()
+        parents_with_active_subs = set()
         for tr in self._tracks.values():
             if not tr.is_subagent:
                 active_caps.add(tr.crew_id)
+        for tr in self._tracks.values():
+            if tr.is_subagent and tr.zone != "ready" and (now - tr.updated_at) <= self.idle_decay_seconds:
+                if tr.parent_crew_id and tr.parent_crew_id in self._tracks:
+                    p_tr = self._tracks[tr.parent_crew_id]
+                    p_tr.updated_at = max(p_tr.updated_at, tr.updated_at)
+                    parents_with_active_subs.add(tr.parent_crew_id)
 
         for tr in sorted(self._tracks.values(), key=lambda x: x.updated_at, reverse=True):
             age = max(0.0, now - tr.updated_at)
@@ -708,7 +755,11 @@ class ClaudeCodeAdapter(AgentAdapter):
                 if parent_proj:
                     tr.project = parent_proj
 
-            raw_name = tr.title or ("Subagent" if tr.is_subagent else f"Claude · {tr.project}")
+            raw_name = (
+                ("Subagent" if tr.is_subagent else f"Claude · {tr.project}")
+                if (tr.sensitive_prompt and self.privacy.mode == "safe")
+                else (tr.title or ("Subagent" if tr.is_subagent else f"Claude · {tr.project}"))
+            )
             safe_proj = self.privacy.sanitize_project(tr.project)
             safe_name = self.privacy.sanitize_session_name(
                 session_id=tr.crew_id,
@@ -758,9 +809,9 @@ class ClaudeCodeAdapter(AgentAdapter):
                 )
             )
 
-        # Keep working captains + up to min_keep_ready finished captains
-        working_caps = [c for c in crews if not c.is_subagent and c.zone != "ready"]
-        ready_caps = [c for c in crews if not c.is_subagent and c.zone == "ready"]
+        # Keep working captains (and captains with active subagents) + up to min_keep_ready finished captains
+        working_caps = [c for c in crews if not c.is_subagent and (c.zone != "ready" or c.id in parents_with_active_subs)]
+        ready_caps = [c for c in crews if not c.is_subagent and c.zone == "ready" and c.id not in parents_with_active_subs]
         keep_ids = {c.id for c in working_caps[: self.max_sessions]}
         keep_ids.update(c.id for c in ready_caps[: max(self.min_keep_ready, self.max_sessions - len(keep_ids))])
         filtered = [c for c in crews if (c.id in keep_ids) or (c.is_subagent and c.parent_id in keep_ids)]

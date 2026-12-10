@@ -56,11 +56,13 @@ goto :launch_venv_py
 
 :launch_venv_py
 "%VENV_PY%" -c "import os,subprocess,sys; d=os.path.dirname(sys.executable); pw=os.path.join(d,'pythonw.exe'); exe=pw if os.path.exists(pw) else sys.executable; subprocess.Popen([exe,'-m','idlecrews','--overlay']+sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000|0x00000008, close_fds=True)" %*
+popd
 exit /b 0
 
 :launch_sys_py
 rem Launch pythonw.exe directly via Python subprocess (UTF-8 safe for Thai/CJK usernames AND py -3 safe!)
 %PY_CMD% -c "import os,subprocess,sys; d=os.path.dirname(sys.executable); pw=os.path.join(d,'pythonw.exe'); exe=pw if os.path.exists(pw) else sys.executable; subprocess.Popen([exe,'-m','idlecrews','--overlay']+sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000|0x00000008, close_fds=True)" %*
+popd
 exit /b 0
 
 :unextracted_zip

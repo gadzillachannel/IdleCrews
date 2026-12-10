@@ -35,6 +35,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
+ChangesEnvironment=yes
+
+[InstallDelete]
+; Remove stale PyInstaller runtime binaries from previous versions cleanly on upgrade
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -66,16 +71,72 @@ var
 begin
   // Ask any running IdleCrews instance (ports 47821-47829) to shut down cleanly and release orphaned edge_profile Edge procs + leftover IdleCrews.exe
   PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  if not Exec(
+  if (not Exec(
     PsExe,
     '-NoProfile -WindowStyle Hidden -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect(''127.0.0.1'', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri (''http://127.0.0.1:'' + $p + ''/api/overlay/shutdown'') -Method Post -Body ''{}'' -ContentType ''application/json'' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1500 }; $ip = Get-Process -Name IdleCrews -ErrorAction SilentlyContinue; if ($ip) { $ip | Stop-Process -Force -ErrorAction SilentlyContinue; $ip | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }; $bp = @(Get-CimInstance Win32_Process -Filter \"Name=''msedge.exe'' OR Name=''chrome.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -match ''IdleCrews[\\/]+edge_profile'' }); if ($bp.Count -gt 0) { $bp | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 350 }"',
     '',
     SW_HIDE,
     ewWaitUntilTerminated,
     ResultCode
-  ) then
+  )) or (ResultCode <> 0) then
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM IdleCrews.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+procedure AddAppDirToUserPath(DirToAdd: String);
+var
+  OldPath: String;
+  NormOld, NormDir: String;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath) then
+    OldPath := '';
+  NormOld := ';' + Uppercase(OldPath) + ';';
+  NormDir := ';' + Uppercase(DirToAdd) + ';';
+  if Pos(NormDir, NormOld) > 0 then
+    Exit;
+  if (Length(OldPath) > 0) and (OldPath[Length(OldPath)] <> ';') then
+    OldPath := OldPath + ';';
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', OldPath + DirToAdd);
+end;
+
+procedure RemoveAppDirFromUserPath(DirToRemove: String);
+var
+  OldPath, NewPath, Part, UpTarget: String;
+  P: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath) then
+    Exit;
+  UpTarget := Uppercase(DirToRemove);
+  NewPath := '';
+  while Length(OldPath) > 0 do
+  begin
+    P := Pos(';', OldPath);
+    if P > 0 then
+    begin
+      Part := Copy(OldPath, 1, P - 1);
+      Delete(OldPath, 1, P);
+    end
+    else
+    begin
+      Part := OldPath;
+      OldPath := '';
+    end;
+    if (Length(Part) > 0) and (Uppercase(Part) <> UpTarget) then
+    begin
+      if Length(NewPath) > 0 then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Part;
+    end;
+  end;
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    AddAppDirToUserPath(ExpandConstant('{app}'));
   end;
 end;
 
@@ -95,6 +156,7 @@ begin
   end
   else if CurUninstallStep = usPostUninstall then
   begin
+    RemoveAppDirFromUserPath(ExpandConstant('{app}'));
     DataDir := ExpandConstant('{localappdata}\IdleCrews');
     if DirExists(DataDir) then
     begin

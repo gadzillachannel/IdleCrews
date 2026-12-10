@@ -17,11 +17,25 @@ import sys
 import time
 
 _SCRIPT_PATH = os.path.abspath(__file__)
-_REPO_ROOT = (
-    os.path.dirname(os.path.abspath(sys.executable))
-    if getattr(sys, "frozen", False)
-    else os.path.dirname(os.path.dirname(os.path.dirname(_SCRIPT_PATH)))
-)
+
+
+def _detect_repo_root() -> str:
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    # Support BOTH source tree (<repo>/src/idlecrews/sync_titles.py -> 3 levels)
+    # AND frozen _internal/hooks/sync_titles.py invoked via system Python (also 3 levels up to <app_dir>!)
+    d1 = os.path.dirname(_SCRIPT_PATH)
+    d2 = os.path.dirname(d1)
+    d3 = os.path.dirname(d2)
+    if os.path.basename(d1).lower() == "hooks":
+        if os.path.isfile(os.path.join(d2, "IdleCrews.exe")):
+            return d2
+        if os.path.isfile(os.path.join(d3, "IdleCrews.exe")):
+            return d3
+    return d3
+
+
+_REPO_ROOT = _detect_repo_root()
 
 
 def _resolve_hook_script_path() -> str:
@@ -177,45 +191,77 @@ def _is_port_listening_fast(port: int = 47821) -> bool:
             iphlpapi = ctypes.windll.iphlpapi
             size = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 0, 0)
-            if size.value <= 4:
-                return False
-            buf = None
-            for _ in range(2):
-                size.value = max(size.value + 512, 4096)
-                buf = ctypes.create_string_buffer(size.value)
-                rc = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 0, 0)
-                if rc == 0:
-                    break
-                if rc != 122:  # ERROR_INSUFFICIENT_BUFFER
-                    return False
-            else:
-                return False
-            raw = buf.raw
-            n = struct.unpack_from("<I", raw, 0)[0]
-            for i in range(n):
-                off = 4 + i * 20
-                if off + 20 > len(raw):
-                    break
-                _, _, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
-                if socket.ntohs(lport & 0xFFFF) == port:
-                    return True
+            if size.value > 4:
+                buf = None
+                for _ in range(2):
+                    size.value = max(size.value + 512, 4096)
+                    buf = ctypes.create_string_buffer(size.value)
+                    rc = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 0, 0)
+                    if rc == 0:
+                        break
+                    if rc != 122:  # ERROR_INSUFFICIENT_BUFFER
+                        buf = None
+                        break
+                else:
+                    buf = None
+                if buf is not None:
+                    raw = buf.raw
+                    n = struct.unpack_from("<I", raw, 0)[0]
+                    for i in range(n):
+                        off = 4 + i * 20
+                        if off + 20 > len(raw):
+                            break
+                        _, _, lport, _, _ = struct.unpack_from("<IIIII", raw, off)
+                        if socket.ntohs(lport & 0xFFFF) == port:
+                            return True
+            try:
+                size6 = ctypes.c_ulong(0)
+                iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size6), False, 23, 3, 0)
+                if size6.value > 4:
+                    buf6 = None
+                    for _ in range(2):
+                        size6.value = max(size6.value + 512, 4096)
+                        buf6 = ctypes.create_string_buffer(size6.value)
+                        rc6 = iphlpapi.GetExtendedTcpTable(buf6, ctypes.byref(size6), False, 23, 3, 0)
+                        if rc6 == 0:
+                            break
+                        if rc6 != 122:
+                            buf6 = None
+                            break
+                    if buf6 is not None:
+                        raw6 = buf6.raw
+                        n6 = struct.unpack_from("<I", raw6, 0)[0]
+                        for i in range(n6):
+                            off = 4 + i * 56
+                            if off + 56 > len(raw6):
+                                break
+                            lport = struct.unpack_from("<I", raw6, off + 20)[0]
+                            if socket.ntohs(lport & 0xFFFF) == port:
+                                return True
+            except Exception:
+                pass
             return False
         except Exception:
             return False
 
     import socket
 
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(0.03)
-    try:
-        return s.connect_ex(("127.0.0.1", port)) == 0
-    except OSError:
-        return False
-    finally:
+    for fam, addr in ((socket.AF_INET, ("127.0.0.1", port)), (socket.AF_INET6, ("::1", port))):
+        s = None
         try:
-            s.close()
+            s = socket.socket(fam, socket.SOCK_STREAM)
+            s.settimeout(0.03)
+            if s.connect_ex(addr) == 0:
+                return True
         except OSError:
             pass
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+    return False
 
 
 def _read_text_quiet(path: str) -> str:
@@ -946,7 +992,11 @@ def _spawn_detached_worker() -> None:
     """Launch a zero-window, detached worker so the hook returns in ~20ms without blocking Antigravity."""
     import subprocess
 
-    cmd = [sys.executable, "-S", _SCRIPT_PATH, "--worker"]
+    cmd = (
+        [sys.executable, "--sync-titles-worker"]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-S", _SCRIPT_PATH, "--worker"]
+    )
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -1058,20 +1108,53 @@ def set_antigravity_hook(install: bool, hooks_path: str = "", python_exe: str = 
         data.pop(key, None)
     else:
         hook_script = _resolve_hook_script_path()
-        if not os.path.isfile(hook_script):
-            return False
         py_bin = _resolve_console_python(python_exe)
-        if not py_bin:
-            return False
+        use_frozen_exe = (
+            not py_bin
+            and getattr(sys, "frozen", False)
+            and sys.platform == "win32"
+            and os.path.isfile(sys.executable)
+        )
+        if not use_frozen_exe:
+            if not os.path.isfile(hook_script) or not py_bin:
+                return False
+
+        def _ps_safe_lit(s: str) -> str:
+            parts = []
+            buf = []
+            for ch in str(s).replace("\\", "/"):
+                if ch == "'":
+                    buf.append("''")
+                elif ch in ("$", "`", "%", '"'):
+                    if buf:
+                        parts.append("'" + "".join(buf) + "'")
+                        buf = []
+                    parts.append(f"[char]{ord(ch)}")
+                else:
+                    buf.append(ch)
+            if buf or not parts:
+                parts.append("'" + "".join(buf) + "'")
+            return "+".join(parts)
 
         def _wrap_failopen(ev_name: str, fallback_json: str) -> str:
+            if use_frozen_exe:
+                # Zero-Python Windows .exe fail-open hook (ZERO $ inside outer quotes!):
+                # runs IdleCrews.exe --sync-titles-hook and ALWAYS emits valid JSON from PowerShell!
+                exe_lit = _ps_safe_lit(os.path.abspath(sys.executable))
+                fb_lit = _ps_safe_lit(fallback_json)
+                return (
+                    f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command '
+                    f'"try {{ if (Test-Path -LiteralPath ({exe_lit})) {{ & ({exe_lit}) --sync-titles-hook {ev_name} | Out-Null }} }} catch {{}}; Write-Output ({fb_lit}); exit 0"'
+                )
             if sys.platform == "win32":
-                if os.sep in py_bin or "/" in py_bin or " " in py_bin:
-                    py_cmd = f'call "{py_bin}"'
-                else:
-                    py_cmd = py_bin
-                # Fail-open wrapper: if IdleCrews OR Python is moved/deleted without uninstalling the hook, emit valid allow JSON & exit 0!
-                return f'if exist "{hook_script}" ({py_cmd} -S "{hook_script}" --hook {ev_name} || echo {fallback_json}) else (echo {fallback_json})'
+                # ZERO $ inside outer double quotes: survives outer PowerShell, cmd.exe, AND Git Bash!
+                py_lit = _ps_safe_lit(py_bin)
+                sc_lit = _ps_safe_lit(hook_script)
+                fb_lit = _ps_safe_lit(fallback_json)
+                return (
+                    f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command '
+                    f'"try {{ if ((Test-Path -LiteralPath ({py_lit})) -and (Test-Path -LiteralPath ({sc_lit}))) {{ Set-Variable LASTEXITCODE 0; & ({py_lit}) -S ({sc_lit}) --hook {ev_name}; if ([int](Get-Variable LASTEXITCODE -ValueOnly -EA SilentlyContinue) -ne 0) {{ Write-Output ({fb_lit}) }} }} else {{ Write-Output ({fb_lit}) }} }} catch {{ Write-Output ({fb_lit}) }}; exit 0"'
+                )
             import shlex
 
             py_cmd = shlex.quote(py_bin)
@@ -1116,11 +1199,11 @@ def _install_or_uninstall_hook(install: bool) -> int:
     return 1
 
 
-def main() -> int:
+def main(argv=None) -> int:
     event = ""
     throttle = None
     is_worker = False
-    args = sys.argv[1:]
+    args = list(sys.argv[1:]) if argv is None else list(argv)
     i = 0
     while i < len(args):
         a = args[i]

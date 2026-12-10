@@ -80,12 +80,16 @@ def _validated_loopback_url(raw_url: str) -> str:
         return DEFAULT_URL
 
 
+_LAST_PORT_HOSTS: Dict[int, List[str]] = {}
+
+
 def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
     if sys.platform != "win32" or not candidates:
         return None
     try:
         iphlpapi = ctypes.windll.iphlpapi
         found: Set[int] = set()
+        port_hosts: Dict[int, List[str]] = {}
         size = ctypes.c_ulong(0)
         iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 0, 0)
         if size.value > 4:
@@ -112,6 +116,9 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                     p = socket.ntohs(lport & 0xFFFF)
                     if p in candidates:
                         found.add(p)
+                        port_hosts.setdefault(p, [])
+                        if "127.0.0.1" not in port_hosts[p]:
+                            port_hosts[p].append("127.0.0.1")
         try:
             size6 = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size6), False, 23, 3, 0)
@@ -140,8 +147,13 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                         p = socket.ntohs(lport & 0xFFFF)
                         if p in candidates:
                             found.add(p)
+                            port_hosts.setdefault(p, [])
+                            if "::1" not in port_hosts[p]:
+                                port_hosts[p].append("::1")
         except Exception:
             pass
+        _LAST_PORT_HOSTS.clear()
+        _LAST_PORT_HOSTS.update(port_hosts)
         return found
     except Exception:
         return None
@@ -252,13 +264,17 @@ def _resolve_hook_python() -> str:
     import shutil
     import subprocess
 
+    venv_fallback = ""
     if not getattr(sys, "frozen", False) and sys.executable:
-        if os.path.basename(sys.executable).lower() == "pythonw.exe":
-            sibling = os.path.join(os.path.dirname(sys.executable), "python.exe")
-            if _is_real_python_exe(sibling):
-                return sibling
-        elif _is_real_python_exe(sys.executable):
-            return sys.executable
+        cand_self = sys.executable
+        if os.path.basename(cand_self).lower() == "pythonw.exe":
+            cand_self = os.path.join(os.path.dirname(cand_self), "python.exe")
+        if _is_real_python_exe(cand_self):
+            low_self = cand_self.replace("/", "\\").lower()
+            if "\\idlecrews\\.venv\\" in low_self:
+                venv_fallback = cand_self
+            else:
+                return cand_self
 
     # Scan ALL PATH entries (not just shutil.which first hit, which gets shadowed by WindowsApps 0-byte stub!)
     names = ("python.exe", "python3.exe") if sys.platform == "win32" else ("python3", "python")
@@ -303,7 +319,7 @@ def _resolve_hook_python() -> str:
             found = shutil.which(name) or ""
             if _is_real_python_exe(found):
                 return found
-    return ""
+    return venv_fallback
 
 
 def _ps1_hook_script_path() -> Path:
@@ -371,15 +387,21 @@ try {
     return ([System.BitConverter]::ToString($hb) -replace '-','').ToLowerInvariant().Substring(0, 16)
   }
   $subRaw = ''
+  $hasExplicitSub = $false
   $subKeys = if ($evLow -in @('subagentstart','subagentstop')) { @('parent_tool_call_id','subagent_id','agent_id','task_id','tool_call_id') } else { @('parent_tool_call_id','subagent_id','agent_id') }
   foreach ($k in $subKeys) {
     if ($d -and $d.PSObject.Properties[$k] -and $d.$k) {
       $cand = ([string]$d.$k).Trim()
-      if ($cand -and $cand -ne $conv -and $cand -ne $parentConv) { $subRaw = $cand; break }
+      if ($cand -and $cand -ne $conv -and $cand -ne $parentConv) {
+        $subRaw = $cand
+        if ($k -in @('parent_tool_call_id','subagent_id')) { $hasExplicitSub = $true }
+        break
+      }
     }
   }
+  $isChildConv = [bool]($parentConv -and $rawConv -and $rawConv -ne $parentConv)
   if ($subRaw -and $parentConv) { $conv = $parentConv }
-  elseif (-not $subRaw -and $parentConv -and $rawConv -and $rawConv -ne $parentConv) {
+  elseif (-not $subRaw -and $isChildConv) {
     $subRaw = $rawConv
     $conv = $parentConv
   }
@@ -389,9 +411,18 @@ try {
 
   $payload = $null
   if ($evLow -eq 'sessionend') {
-    $payload = @{ id = "cursor-$conv"; remove = $true }
+    if ($isChildConv -or $hasExplicitSub) {
+      $childSub = if ($subId) { $subId } else { Norm-SubId $rawConv }
+      $also = @()
+      if ($isChildConv) { $also += "cursor-$rawConv" }
+      $payload = @{ id = "cursor-sub-$childSub"; remove = $true }
+      if ($also.Count -gt 0) { $payload['also_remove'] = $also }
+    } else {
+      $payload = @{ id = "cursor-$conv"; remove = $true }
+    }
   } elseif ($evLow -eq 'subagentstop') {
     $also = @()
+    $cc = ''
     if ($d -and $d.child_conversation_id) {
       $cc = ([string]$d.child_conversation_id).Trim()
       if ($cc) {
@@ -403,6 +434,8 @@ try {
     if ($subId) {
       $payload = @{ id = "cursor-sub-$subId"; remove = $true }
       if ($also.Count -gt 0) { $payload['also_remove'] = $also }
+    } elseif ($cc) {
+      $payload = @{ id = ("cursor-sub-" + (Norm-SubId $cc)); remove = $true; also_remove = @("cursor-$cc") }
     } else {
       $payload = @{ retire_children_of = "cursor-$conv" }
     }
@@ -426,7 +459,8 @@ try {
       $act = if ($tn -match 'browser|fetch|search|web') { 'web' } else { 'terminal' }
       $det = if ($tn) { "Running $tn" } else { 'Running MCP tool' }
     }
-    $isSub = [bool]($subId -and $evLow -notin @('stop','afteragentresponse','beforesubmitprompt'))
+    $isSub = [bool](($isChildConv -and $subId) -or ($hasExplicitSub -and $subId) -or ($subId -and $evLow -notin @('stop','afteragentresponse','beforesubmitprompt')))
+    if ($isSub -and $evLow -eq 'beforesubmitprompt') { $zone = 'working'; $det = 'Subagent working' }
     $cid = if ($isSub) { "cursor-sub-$subId" } else { "cursor-$conv" }
     $capLabel = if ($proj -eq 'Cursor') { 'Cursor' } else { "Cursor $([char]0x00B7) $proj" }
     $payload = @{
@@ -436,15 +470,23 @@ try {
       activity = $act; zone = $zone; detail = $det
     }
     if ($isSub) { $payload['parent_id'] = "cursor-$conv" }
-    if ($evLow -eq 'beforesubmitprompt') { $payload['new_turn'] = $true }
+    if ($evLow -eq 'beforesubmitprompt' -and -not $isSub) { $payload['new_turn'] = $true }
     if ($d -and $d.model) { $payload['model'] = ([string]$d.model).Trim() }
   }
 
   $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 5 -Compress))
   $ports = @()
+  $envHost = ''
   $envUrl = $env:IDLECREWS_URL
   if ($envUrl) {
-    try { $u = [System.Uri]$envUrl; if ($u.Scheme -eq 'http' -and $u.IsLoopback -and $u.Port -gt 0) { $ports += $u.Port } } catch {}
+    try {
+      $u = [System.Uri]$envUrl
+      if ($u.Scheme -eq 'http' -and $u.IsLoopback -and $u.Port -gt 0) {
+        $ports += $u.Port
+        $eh = $u.Host.Trim('[',']')
+        if ($eh -match ':') { $envHost = '::1' } else { $envHost = '127.0.0.1' }
+      }
+    } catch {}
   }
   if ($ports.Count -eq 0) {
     $dataBase = if ($env:IDLECREWS_DATA_DIR) { $env:IDLECREWS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'IdleCrews' }
@@ -457,35 +499,52 @@ try {
     }
     foreach ($p in 47821..47829) { if ($ports -notcontains $p) { $ports += $p } }
   }
+  $listening = @{}
   try {
-    $listening = @{}
     foreach ($ep in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
-      $listening[$ep.Port] = $true
+      $isV6 = ($ep.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
+      if ($isV6 -and -not ($ep.Address.Equals([System.Net.IPAddress]::IPv6Any) -or $ep.Address.Equals([System.Net.IPAddress]::IPv6Loopback))) { continue }
+      if ((-not $isV6) -and -not ($ep.Address.Equals([System.Net.IPAddress]::Any) -or $ep.Address.Equals([System.Net.IPAddress]::Loopback))) { continue }
+      $hAdd = if ($isV6) { '::1' } else { '127.0.0.1' }
+      if (-not $listening.ContainsKey($ep.Port)) { $listening[$ep.Port] = @() }
+      if ($listening[$ep.Port] -notcontains $hAdd) { $listening[$ep.Port] += $hAdd }
     }
     $ports = @($ports | Where-Object { $listening.ContainsKey($_) })
   } catch {}
+  $sentOk = $false
   foreach ($port in $ports) {
-    $c = $null
-    try {
-      $c = New-Object System.Net.Sockets.TcpClient
-      $ar = $c.BeginConnect('127.0.0.1', $port, $null, $null)
-      if ($ar.AsyncWaitHandle.WaitOne(75, $false) -and $c.Connected) {
-        $c.EndConnect($ar)
-        $c.SendTimeout = 250; $c.ReceiveTimeout = 250
-        $ns = $c.GetStream()
-        $hdr = "POST /api/event HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($jsonBytes.Length)`r`nConnection: close`r`n`r`n"
-        $hb = [System.Text.Encoding]::ASCII.GetBytes($hdr)
-        $ns.Write($hb, 0, $hb.Length)
-        $ns.Write($jsonBytes, 0, $jsonBytes.Length)
-        $ns.Flush()
-        $buf = New-Object byte[] 512
-        $n = $ns.Read($buf, 0, $buf.Length)
-        if ($n -gt 0) {
-          $resp = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
-          if ($resp -match '^HTTP/1\.\d 200 ' -and $resp -match '"ok"') { break }
+    if ($sentOk) { break }
+    $hosts = if ($envHost) { @($envHost) } elseif ($listening.ContainsKey($port)) { @($listening[$port]) } else { @('127.0.0.1') }
+    foreach ($hTry in $hosts) {
+      if ($sentOk) { break }
+      $c = $null
+      try {
+        $fam = if ($hTry -match ':') { [System.Net.Sockets.AddressFamily]::InterNetworkV6 } else { [System.Net.Sockets.AddressFamily]::InterNetwork }
+        $c = New-Object System.Net.Sockets.TcpClient($fam)
+        $ipObj = [System.Net.IPAddress]::Parse($hTry)
+        $ar = $c.BeginConnect($ipObj, $port, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(75, $false) -and $c.Connected) {
+          $c.EndConnect($ar)
+          $c.SendTimeout = 250; $c.ReceiveTimeout = 250
+          $ns = $c.GetStream()
+          $hHdr = if ($hTry -match ':') { "[$hTry]" } else { $hTry }
+          $hdr = "POST /api/event HTTP/1.1`r`nHost: ${hHdr}:$port`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($jsonBytes.Length)`r`nConnection: close`r`n`r`n"
+          $hb = [System.Text.Encoding]::ASCII.GetBytes($hdr)
+          $ns.Write($hb, 0, $hb.Length)
+          $ns.Write($jsonBytes, 0, $jsonBytes.Length)
+          $ns.Flush()
+          $ms = New-Object System.IO.MemoryStream
+          $buf = New-Object byte[] 1024
+          while ($ms.Length -lt 8192) {
+            $n = $ns.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $resp = [System.Text.Encoding]::ASCII.GetString($ms.ToArray())
+            if ($resp -match '^HTTP/1\.\d 200 ' -and $resp -match '"ok"') { $sentOk = $true; break }
+          }
         }
-      }
-    } catch {} finally { if ($c) { try { $c.Close() } catch {} } }
+      } catch {} finally { if ($c) { try { $c.Close() } catch {} } }
+    }
   }
   Emit-Allow $evLow
 } catch {
@@ -493,6 +552,13 @@ try {
 }
 exit 0
 '''
+
+
+def _ps_safe_literal(raw_path: str) -> str:
+    """Encode an arbitrary path as a PowerShell single-quoted expression with ZERO $, backtick, %, or double-quotes."""
+    s = raw_path.replace("\\", "/").replace("'", "''")
+    s = s.replace("$", "'+[char]36+'").replace("`", "'+[char]96+'").replace("%", "'+[char]37+'").replace('"', "'+[char]34+'")
+    return f"'{s}'"
 
 
 def _build_ps1_failopen_command(ps1_path: Path, event_arg: str) -> str:
@@ -503,12 +569,13 @@ def _build_ps1_failopen_command(ps1_path: Path, event_arg: str) -> str:
         fb_ps = "Write-Output (ConvertTo-Json @{continue=[bool]1} -Compress)"
     else:
         fb_ps = ""
-    sp = str(ps1_path.resolve()).replace("\\", "/").replace("'", "''")
-    sp_ps = "'" + sp.replace("$", "'+[char]36+'").replace("`", "'+[char]96+'") + "'"
+    sp_ps = _ps_safe_literal(str(ps1_path.resolve()))
+    rc_chk = f"; if ([int](Get-Variable LASTEXITCODE -ValueOnly -EA SilentlyContinue) -ne 0) {{ {fb_ps} }}" if fb_ps else ""
     else_blk = f" else {{ {fb_ps} }}" if fb_ps else ""
+    catch_blk = f" catch {{ {fb_ps} }}" if fb_ps else " catch {}"
     return (
         f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
-        f'"if (Test-Path -LiteralPath ({sp_ps})) {{ & ({sp_ps}) {event_arg} }}{else_blk}"'
+        f'"try {{ if (Test-Path -LiteralPath ({sp_ps})) {{ Set-Variable LASTEXITCODE 0; & ({sp_ps}) {event_arg}{rc_chk} }}{else_blk} }}{catch_blk}; exit 0"'
     )
 
 
@@ -518,13 +585,13 @@ def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str =
     ev_low = event_arg.lower()
     if ev_low in ("beforeshellexecution", "beforemcpexecution", "subagentstart"):
         fb_json = '{"permission": "allow"}'
-        fb_py = "{'permission':'allow'}"
+        fb_ps = "Write-Output (ConvertTo-Json @{permission='allow'} -Compress)"
     elif ev_low.startswith("before"):
         fb_json = '{"continue": true}'
-        fb_py = "{'continue':True}"
+        fb_ps = "Write-Output (ConvertTo-Json @{continue=[bool]1} -Compress)"
     else:
         fb_json = ""
-        fb_py = "None"
+        fb_ps = ""
     if sys.platform != "win32":
         import shlex
 
@@ -534,16 +601,17 @@ def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str =
         if fb_json:
             return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || printf '%s\\n' '{fb_json}'"
         return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || true"
-    # On Windows, Cursor executes hooks via PowerShell (`aLe` wrapper) while other runners may use
-    # cmd.exe or Git Bash. Avoid any `\"` inside `-c "..."` because PowerShell strips backslashes
-    # before quotes — build fallback JSON via single-quoted Python dict + json.dumps() instead!
-    sp = resolved_sp.replace("\\", "/")
-    py_q = py.replace("\\", "/")
+    # On Windows, wrap in PowerShell using _ps_safe_literal (ZERO $, `, %, or \" inside outer double quotes!):
+    # prevents $(whoami)/$var expansion under PowerShell/Git Bash AND guarantees exit 0 + allow JSON even if python.exe/venv is deleted!
+    py_ps = _ps_safe_literal(py)
+    sp_ps = _ps_safe_literal(resolved_sp)
+    rc_chk = f"; if ([int](Get-Variable LASTEXITCODE -ValueOnly -EA SilentlyContinue) -ne 0) {{ {fb_ps} }}" if fb_ps else ""
+    else_blk = f" else {{ {fb_ps} }}" if fb_ps else ""
+    catch_blk = f" catch {{ {fb_ps} }}" if fb_ps else " catch {}"
     return (
-        f'"{py_q}" -S -c '
-        f'"import json,os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; d={fb_py}; sys.argv=[p]+sys.argv[2:]; '
-        f'exec(\'try:\\n runpy.run_path(p,run_name=m) if os.path.isfile(p) else (d and print(json.dumps(d)))\\nexcept Exception:\\n d and print(json.dumps(d))\')" '
-        f'"{sp}" {event_arg}'
+        f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+        f'"try {{ if ((Test-Path -LiteralPath ({py_ps})) -and (Test-Path -LiteralPath ({sp_ps}))) '
+        f'{{ Set-Variable LASTEXITCODE 0; & ({py_ps}) -S ({sp_ps}) {event_arg}{rc_chk} }}{else_blk} }}{catch_blk}; exit 0"'
     )
 
 
@@ -717,8 +785,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         listening = _win32_listening_ports(cand_ports)
         if listening is not None:
             if not listening:
-                _drain_stdin_bounded()
                 if cli_ev:
+                    _drain_stdin_bounded()
                     _emit_cursor_allow_json(cli_ev)
                     return 0
                 idlecrews_offline = True
@@ -791,6 +859,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Cursor 3.33+ sends parent_tool_call_id + parent_agent_id on subagent tool calls (afterFileEdit / beforeShellExecution)
     # where conversation_id is the child conversation ID. Match subagent_id / parent_tool_call_id identically!
     sub_raw = ""
+    has_explicit_sub = False
     sub_keys = (
         ("parent_tool_call_id", "subagent_id", "agent_id", "task_id", "tool_call_id")
         if ev_low in ("subagentstart", "subagentstop")
@@ -800,30 +869,44 @@ def main(argv: Optional[List[str]] = None) -> int:
         cand = str(hook_data.get(skey) or "").strip()
         if cand and cand != conv_id and cand != parent_conv_id:
             sub_raw = cand
+            if skey in ("parent_tool_call_id", "subagent_id"):
+                has_explicit_sub = True
             break
+    is_child_conv = bool(parent_conv_id and raw_conv_id and raw_conv_id != parent_conv_id)
     if sub_raw and parent_conv_id:
         conv_id = parent_conv_id
-    elif not sub_raw and parent_conv_id and raw_conv_id and raw_conv_id != parent_conv_id:
+    elif not sub_raw and is_child_conv:
         sub_raw = raw_conv_id
         conv_id = parent_conv_id
     sub_id = _norm_sub_id(sub_raw)
     model_name = str(hook_data.get("subagent_model") or hook_data.get("model") or "").strip()[:64]
 
     if ev_low == "sessionend":
-        payload = {"id": f"cursor-{conv_id}", "remove": True}
+        if is_child_conv or has_explicit_sub:
+            child_sub = sub_id or _norm_sub_id(raw_conv_id)
+            also_rem_se: List[str] = []
+            if is_child_conv:
+                also_rem_se.append(f"cursor-{raw_conv_id}")
+            payload = {"id": f"cursor-sub-{child_sub}", "remove": True}
+            if also_rem_se:
+                payload["also_remove"] = also_rem_se
+        else:
+            payload = {"id": f"cursor-{conv_id}", "remove": True}
     elif ev_low in ("subagentstop", "subagentstart"):
         if ev_low == "subagentstop":
             also_rem: List[str] = []
             child_cid = str(hook_data.get("child_conversation_id") or "").strip()[:36]
+            cn = _norm_sub_id(child_cid) if child_cid else ""
             if child_cid:
                 also_rem.append(f"cursor-{child_cid}")
-                cn = _norm_sub_id(child_cid)
                 if cn:
                     also_rem.append(f"cursor-sub-{cn}")
             if sub_id:
                 payload: Dict[str, Any] = {"id": f"cursor-sub-{sub_id}", "remove": True}
                 if also_rem:
                     payload["also_remove"] = also_rem
+            elif child_cid and cn:
+                payload = {"id": f"cursor-sub-{cn}", "remove": True, "also_remove": [f"cursor-{child_cid}"]}
             else:
                 payload = {"retire_children_of": f"cursor-{conv_id}"}
         else:
@@ -860,7 +943,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             zone, det = "working", f"Running {tname}" if tname else "Running MCP tool"
         else:
             act, zone, det = "thinking", "working", "Working"
-        is_sub_ev = bool(sub_id and ev_low not in ("stop", "afteragentresponse", "beforesubmitprompt"))
+        is_sub_ev = bool(
+            (is_child_conv and sub_id)
+            or (has_explicit_sub and sub_id)
+            or (sub_id and ev_low not in ("stop", "afteragentresponse", "beforesubmitprompt"))
+        )
+        if is_sub_ev and ev_low == "beforesubmitprompt":
+            zone, det = "working", "Subagent working"
         cid = f"cursor-sub-{sub_id}" if is_sub_ev else f"cursor-{conv_id}"
         cap_label = "Cursor" if project == "Cursor" else f"Cursor · {project}"
         payload = {
@@ -877,7 +966,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         }
         if is_sub_ev:
             payload["parent_id"] = f"cursor-{conv_id}"
-        if ev_low == "beforesubmitprompt":
+        if ev_low == "beforesubmitprompt" and not is_sub_ev:
             payload["new_turn"] = True
         if model_name:
             payload["model"] = model_name
@@ -895,9 +984,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             payload["context_tokens"] = int(inp_t) + (int(cr_t) if isinstance(cr_t, (int, float)) and cr_t > 0 else 0)
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    sent = False
     for p_try in target_ports:
-        if _fast_post_json(host, p_try, path, body, timeout=0.25):
+        if sent:
             break
+        hosts_try = [host] if env_url else (_LAST_PORT_HOSTS.get(p_try) or (["127.0.0.1", "::1"] if sys.platform != "win32" else [host]))
+        for h_try in hosts_try:
+            if _fast_post_json(h_try, p_try, path, body, timeout=0.25):
+                sent = True
+                break
     _emit_cursor_allow_json(ev_low)
     return 0
 

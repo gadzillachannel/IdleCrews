@@ -31,8 +31,8 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 
 ### Option A — Windows 1-Click Standalone Installer (No Python Required — Recommended!)
 1. Download **`IdleCrews-v*-windows-setup.exe`** (or **`IdleCrews-v*-windows-portable.zip`**) from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)**.
-2. Run the installer (installs per-user into `%LOCALAPPDATA%\Programs\IdleCrews` — **no Administrator UAC prompt needed**).
-3. Launch **IdleCrews** from Start Menu (transparent overlay + system tray) or **IdleCrews (Demo Browser Preview)**!
+2. Run the installer (installs per-user into `%LOCALAPPDATA%\Programs\IdleCrews` and adds it to your User `PATH` — **no Administrator UAC prompt needed**).
+3. Launch **IdleCrews** from Start Menu (transparent overlay + system tray) or **IdleCrews (Demo Browser Preview)** *(works even if Live Mode is already running)*! All core features — including zero-Python **Grok Build (Cursor)** 1-click hook & **Auto-Launch with Antigravity** — work with zero Python installed *(only the optional `claude_code_hook.py` speed-boost script uses Python; Claude Code itself is already auto-detected with 0 hooks and 0 Python!)*.
    - *Windows SmartScreen note:* Because open-source community builds are unsigned until SignPath Foundation onboarding completes, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway** (100% open-source GPL-3.0, built transparently on GitHub Actions with `SHA256SUMS.txt`).
 
 ### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)
@@ -45,7 +45,7 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
   - Or run directly: `PYTHONPATH=src python3 -m idlecrews --mode live`
 - **Linux (Desktop & Headless — Browser Preview & OBS Mode):**
   - Run `chmod +x Start_Linux.sh && ./Start_Linux.sh` (prints the local URL automatically on headless/SSH servers).
-  - Or install editable via pip: `pip install -e . && idlecrews --mode live`
+  - Or install editable inside a virtual environment (PEP 668 safe on Debian/Ubuntu/Fedora): `python3 -m venv .venv && .venv/bin/pip install -e . && .venv/bin/idlecrews --mode live`
 
 ### 🇹🇭 เริ่มใช้งานด่วน (ภาษาไทย)
 1. **อยากลองเล่นก่อนใน 2 วินาที (ไม่ต้องโหลด):** เปิด **[Live Web Demo](https://gadzillachannel.github.io/IdleCrews/)**
@@ -63,16 +63,18 @@ IdleCrews detects most coding agents and local GPU runtimes **automatically with
 | --- | --- | --- |
 | **Antigravity IDE** | Read-only incremental tail of `~/.gemini/antigravity/brain/*/transcript.jsonl` + local live metadata (`annotations/*.pbtxt`, `conversation_summaries.db`, `~/.gemini/config/projects/*.json`) | **Automatic (0 setup)** |
 | **Claude Code** | Native read-only tail of `~/.claude/projects/*/*.jsonl` & `*/subagents/*.jsonl` | **Automatic (0 setup)** — optional instant hook: `python examples/claude_code_hook.py --install` *(use `python3` on macOS/Linux)* |
-| **OpenAI Codex CLI** | Native read-only tail of `~/.codex/sessions/**/*.jsonl` | **Automatic (0 setup)** |
+| **OpenAI Codex CLI** *(beta / mock-tested)* | Native read-only tail of `~/.codex/sessions/**/*.jsonl` | **Automatic (0 setup)** |
 | **ComfyUI** (Portable `:8188` / Desktop `:8000`) | Read-only `/queue` + `/history?max_items=1` probe (up to 4 MB workflows, fast Turbo jobs, model hints, queue count, standby crew) | **Automatic (0 setup)** (`IDLECREWS_COMFYUI_PORT` supported) |
-| **Automatic1111 / SD WebUI Forge** (`:7860`) | Read-only `/sdapi/v1/progress` probe with real `%` & step counters (falls back to Gradio `/config` standby without `--api`) | **Automatic** *(add `--api` to `webui-user.bat` for live `%` & step progress; `IDLECREWS_SDWEBUI_PORT` supported)* |
-| **Ollama** (`:11434` or `OLLAMA_HOST`) | Read-only `/api/ps` probe | **Automatic (0 setup)** |
+| **Automatic1111 / SD WebUI Forge** (`:7860`) *(beta / mock-tested)* | Read-only `/sdapi/v1/progress` probe with real `%` & step counters (falls back to Gradio `/config` standby without `--api`) | **Automatic** *(add `--api` to `webui-user.bat` for live `%` & step progress; `IDLECREWS_SDWEBUI_PORT` supported)* |
+| **Ollama** (`:11434` or `OLLAMA_HOST`) *(beta / mock-tested)* | Read-only `/api/ps` probe | **Automatic (0 setup)** |
 | **LM Studio** (GUI Chat & `:1234`) | Read-only `~/.lmstudio/conversations/*.conversation.json` live chat watcher + `/api/v1/models` (`:1234` server) | **Automatic (0 setup)** *(works in LM Studio GUI chat even with Server OFF; enable Local Server `:1234` for VRAM model station)* |
-| **KoboldCPP** (`:5001`) / **llama.cpp** (`:8080`) | Read-only localhost API probes (live active vs standby detection) | **Automatic (0 setup)** |
-| **Grok Build (formerly Cursor)** | Fail-open hook (1-click in **⚙️ Quick Menu** / **🔌 Connect AI Tool** UI, zero-Python PowerShell fallback on Windows `.exe`, or [`examples/cursor_hook.py`](examples/cursor_hook.py)) | **1 click in UI** (or `IdleCrews.exe --install-cursor-hook` / `python3 examples/cursor_hook.py --install`) |
+| **KoboldCPP** (`:5001`) / **llama.cpp** (`:8080`) *(beta / mock-tested)* | Read-only localhost API probes (live active vs standby detection) | **Automatic (0 setup)** *(launch `llama-server` with `--slots` for active generation detection; without `--slots` it stays in standby)* |
+| **Grok Build (formerly Cursor)** | Fail-open hook (1-click in **⚙️ Menu** on both Desktop Overlay & Browser Preview, **🔌 Connect AI Tool**, zero-Python PowerShell fallback on Windows `.exe`, or [`examples/cursor_hook.py`](examples/cursor_hook.py)) | **1 click in UI** (or `IdleCrews.exe --install-cursor-hook` / `"%LOCALAPPDATA%\Programs\IdleCrews\IdleCrews.exe" --install-cursor-hook` / `python3 examples/cursor_hook.py --install`) |
 | **Aider / Custom Pipelines** | Local Webhook `POST http://127.0.0.1:47821/api/event` | See [`examples/webhook_examples.ps1`](examples/webhook_examples.ps1) & [`examples/webhook_examples.sh`](examples/webhook_examples.sh) |
 
-> **Fail-Open Hook Guarantee:** Click **⚡ Connect Grok Build (Cursor)** inside **⚙️ Quick Menu** or **⚡ 1-Click Connect Grok Build (Cursor)** in **🔌 Connect AI Tool** (or run `IdleCrews.exe --install-cursor-hook`, `python examples/cursor_hook.py --install`, or `python examples/claude_code_hook.py --install`). Works identically for both **Grok Build desktop** and classic **Cursor** (`~/.cursor/hooks.json`). On Windows `.exe` builds without system Python, IdleCrews automatically installs a self-contained zero-Python PowerShell hook (`%LOCALAPPDATA%\IdleCrews\hooks\cursor_hook.ps1`). Every hook wraps execution in a fail-open guard so even if you move or delete IdleCrews later, Claude Code and Grok Build / Cursor ALWAYS receive exit code `0` (and gating hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime via the UI button, `--uninstall`, or `Uninstall_Cleanup.bat`.
+> **Verification Transparency:** **Antigravity IDE**, **Claude Code**, **Grok Build (Cursor)**, **ComfyUI**, and **LM Studio** have been live-tested end-to-end against real desktop binaries on Windows. Tools marked *(beta / mock-tested)* (**Codex CLI**, **A1111 / SD Forge**, **Ollama**, **KoboldCPP**, **llama.cpp**) are verified against their documented transcript/HTTP schemas via automated unit tests — feedback from real installations is welcome!
+>
+> **Fail-Open Hook Guarantee:** Click **⚡ Connect Grok Build (Cursor)** inside **⚙️ Menu** (available in both Desktop Overlay and Browser Preview) or **🔌 Connect AI Tool** — or run `IdleCrews.exe --install-cursor-hook` (added to User `PATH` by the 1-Click Installer; in already-open terminals or Portable ZIP use the full path `"%LOCALAPPDATA%\Programs\IdleCrews\IdleCrews.exe" --install-cursor-hook`), `python examples/cursor_hook.py --install`, or `python examples/claude_code_hook.py --install`. Works identically for both **Grok Build desktop** and classic **Cursor** (`~/.cursor/hooks.json`). On Windows `.exe` builds without system Python, IdleCrews automatically installs a self-contained zero-Python PowerShell hook (`%LOCALAPPDATA%\IdleCrews\hooks\cursor_hook.ps1`). Every hook wraps execution in an outer shell fail-open guard (PowerShell `try/catch` on Windows, `[ -f ... ] ... || ...` on macOS/Linux) so even if you move, delete IdleCrews, or upgrade/remove Python/venv later, Claude Code and Grok Build / Cursor ALWAYS receive exit code `0` (and gating hooks emit `{"continue": true}` / `{"permission": "allow"}`) and are never interrupted. Remove anytime via the UI button, `--uninstall`, or `Uninstall_Cleanup.bat`.
 
 ### Webhook Payload Example (`POST /api/event`)
 ```bash
@@ -89,7 +91,7 @@ Supported `zone` values: `working`, `ready`, `briefing`. Optional fields: `paren
 
 Capture IdleCrews cleanly on YouTube (16:9), Twitch, or TikTok/Shorts/Reels (9:16) with **true 32-bit RGBA transparency**, full glows/shadows, and **zero UI chrome**:
 
-1. Start IdleCrews (`Start_Overlay.bat` or `Start_Preview.bat`).
+1. Start IdleCrews (**IdleCrews** from Start Menu / `IdleCrews.exe`, `Start_Overlay.bat` / `Start_Preview.bat` on Windows Source ZIP, `Start_Mac.command` on macOS, or `./Start_Linux.sh` on Linux).
 2. In OBS Studio, add a **Browser** source:
    - **URL:** `http://127.0.0.1:47821/?obs=1&fps=60&theme=dark` *(optional flags: `&lang=th`, `&theme=light`, `&orbit=0`, `&dim=0`, `&yaw=0`, `&pitch=0.74`, `&zoom=12.8`, `?clean=1`)*
    - **Width × Height:** `1280 × 720` (16:9) or `600 × 900` (9:16 vertical)
@@ -125,14 +127,14 @@ See **[SECURITY.md](SECURITY.md)** and **[docs/ARCHITECTURE.md](docs/ARCHITECTUR
 | `GetExtendedTcpTable` | `local_ai.py`, `examples/*_hook.py` | Lists listening local IPv4/IPv6 TCP ports in ~0.2 ms so closed ports skip HTTP probes instantly with zero lag. |
 | `PIL.ImageGrab` (Opt-In Only) | `blank_finder.py` | **OFF by default.** Only runs after explicit user consent for Auto-Park / background-brightness sampling. Reads a tiny downscaled grayscale thumbnail in RAM (~5 ms), never writes images to disk, never uploads, and can be revoked anytime via **Quick Menu → `🔒 Revoke Scan`** or Tray. |
 | `EnumWindows` / `psutil` | `overlay_win.py`, `blank_finder.py` | Finds supported AI host windows for "Only on AI Apps" / Auto-Park and manages IdleCrews's own isolated overlay Chromium profile PID cleanly on exit. |
-| `OpenClipboard` / `SetClipboardData` (Write-Only on Click) | `server.py` | Only called when you explicitly click a **Copy** button inside the no-activate Windows overlay so copy works reliably without stealing focus. Never reads clipboard contents. |
+| `OpenClipboard` / `SetClipboardData` (Write-Only on Click) | `server.py` | Only called when you explicitly click a **Copy** button or a ready crew card (to copy its display name) inside the no-activate Windows overlay so copy works reliably without stealing focus. Never reads clipboard contents. |
 
 - **App Data Location:** User settings, caches, logs, and the isolated overlay browser profile are stored outside the app folder:
   - **Windows:** `%LOCALAPPDATA%\IdleCrews\`
   - **macOS:** `~/Library/Application Support/IdleCrews/`
   - **Linux:** `~/.local/share/idlecrews/` (or `$XDG_DATA_HOME/idlecrews`)
   - Override anytime with `IDLECREWS_DATA_DIR=/path/to/dir`.
-- **Debug Logs:** Detailed diagnostic JSONL traces are OFF by default; enable with `--debug` or `IDLECREWS_DEBUG=1`.
+- **Local Runtime & Debug Logs:** Lightweight local metrics (`logs/telemetry.jsonl`), instance PID (`logs/overlay.pid`), metadata caches (`config/session_*_cache.json`), and critical overlay lifecycle events (`logs/autoblank_debug.jsonl`) stay strictly local under your app data folder. Verbose diagnostic traces (`logs/sync_debug.jsonl` + full `win_diag` dumps) are OFF by default; enable with `--debug` or `IDLECREWS_DEBUG=1`.
 
 ---
 
@@ -147,7 +149,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 # Windows PowerShell
 $env:PYTHONPATH = "src"; python -m unittest discover -s tests -v
 ```
-Common CLI flags (`python -m idlecrews --help`): `--mode live|demo`, `--overlay`, `--preview`, `--no-browser`, `--port 47821`, `--host 127.0.0.1`, `--allow-lan`, `--debug`, `--install-claude-hook`, `--install-cursor-hook`, `--uninstall-cleanup`.
+Common CLI flags (`python -m idlecrews --help`): `--mode live|demo`, `--overlay`, `--preview`, `--no-browser` *(on frozen Windows `IdleCrews.exe`, still shows a lightweight System Tray icon so it can be closed cleanly; set `IDLECREWS_NO_TRAY=1` for headless CI)*, `--port 47821`, `--host 127.0.0.1`, `--allow-lan`, `--debug`, `--install-claude-hook`, `--install-cursor-hook`, `--uninstall-cleanup`.
 
 Architecture overview: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · Release history: **[CHANGELOG.md](CHANGELOG.md)**
 

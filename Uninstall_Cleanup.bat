@@ -22,12 +22,14 @@ if /i not "!CONFIRM!"=="Y" (
   exit /b 0
 )
 
-rem 1. Ask live IdleCrews overlay to quit cleanly across default + fallback ports (fast TCP probe -> ~0.3s when stopped!)
-powershell -NoProfile -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect('127.0.0.1', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri ('http://127.0.0.1:' + $p + '/api/overlay/shutdown') -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1800 }; $ip = Get-Process -Name IdleCrews -ErrorAction SilentlyContinue; if ($ip) { $ip | Stop-Process -Force -ErrorAction SilentlyContinue; $ip | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }" >nul 2>&1
+rem 1. Ask live IdleCrews overlay to quit cleanly across default + fallback ports (and stop leftover IdleCrews.exe / pythonw idlecrews procs on custom ports!)
+powershell -NoProfile -Command "$hit=$false; $ports=@(47821..47829); $pidFile=Join-Path $env:LOCALAPPDATA 'IdleCrews\logs\overlay.pid'; if (Test-Path $pidFile) { try { $pm=Get-Content $pidFile -Raw | ConvertFrom-Json; if ($pm.port -and ($ports -notcontains [int]$pm.port)) { $ports=@([int]$pm.port)+$ports } } catch {} }; foreach ($p in $ports) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect('127.0.0.1', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri ('http://127.0.0.1:' + $p + '/api/overlay/shutdown') -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1800 }; $ip = Get-Process -Name IdleCrews -ErrorAction SilentlyContinue; if ($ip) { $ip | Stop-Process -Force -ErrorAction SilentlyContinue; $ip | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -match '-m\s+idlecrews' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
 rem 2. Uninstall hooks cleanly (prefers frozen IdleCrews.exe in Portable ZIP; falls back to system Python for Source ZIP!)
 if exist "!CD!\IdleCrews.exe" (
-  "!CD!\IdleCrews.exe" --uninstall-cleanup >nul 2>&1
+  echo Removing optional IDE hooks via IdleCrews.exe --uninstall-cleanup...
+  "!CD!\IdleCrews.exe" --uninstall-cleanup
+  if errorlevel 1 echo [WARN] Hook cleanup returned non-zero status.
 ) else (
   set "PY_CMD="
   where py >nul 2>&1

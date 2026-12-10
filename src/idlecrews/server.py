@@ -123,6 +123,7 @@ class IdleCrewsServer:
         self.boot_id: str = uuid.uuid4().hex[:12]
         self._lock = threading.Lock()
         self._cache_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._stop_ev = threading.Event()
         self._poll_wake = threading.Event()
         self._poller_thread: Optional[threading.Thread] = None
@@ -130,6 +131,7 @@ class IdleCrewsServer:
         self._cached_json: str = ""
         self._cached_digest: str = ""
         self._cached_at_mono: float = 0.0
+        self._cache_gen: int = 0
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._serve_lock = threading.Lock()
         self._serving: bool = False
@@ -166,34 +168,44 @@ class IdleCrewsServer:
             except Exception:
                 pass
 
-    def _refresh_snapshot_now(self) -> Tuple[Any, str, str]:
-        """Run one engine.tick() and atomically swap immutable cached snapshot/JSON (never called concurrently by N SSE clients!)."""
+    def _refresh_snapshot_locked(self) -> Tuple[Any, str, str]:
+        """Run one engine.tick() while caller holds _refresh_lock, with generation guard against stale privacy resurrection."""
         self._touch_active_stamp()
-        with self._lock:
-            snap = self.engine.tick()
-        d = snap.to_dict()
-        d["server_boot_id"] = self.boot_id
-        raw_json = json.dumps(d, ensure_ascii=False)
-        d_digest = dict(d)
-        d_digest.pop("timestamp", None)
-        if isinstance(d_digest.get("telemetry"), dict):
-            t_copy = dict(d_digest["telemetry"])
-            t_copy.pop("ts", None)
-            t_copy.pop("uptime_sec", None)
-            if isinstance(t_copy.get("idlecrews_app"), dict):
-                app_copy = dict(t_copy["idlecrews_app"])
-                app_copy.pop("uptime_sec", None)
-                app_copy.pop("backend_cpu_pct", None)
-                app_copy.pop("adapter_poll_ms", None)
-                t_copy["idlecrews_app"] = app_copy
-            d_digest["telemetry"] = t_copy
-        digest = json.dumps(d_digest, ensure_ascii=False)
-        with self._cache_lock:
-            self._cached_snap = snap
-            self._cached_json = raw_json
-            self._cached_digest = digest
-            self._cached_at_mono = time.monotonic()
+        for _ in range(3):
+            with self._cache_lock:
+                gen_before = self._cache_gen
+            with self._lock:
+                snap = self.engine.tick()
+            d = snap.to_dict()
+            d["server_boot_id"] = self.boot_id
+            raw_json = json.dumps(d, ensure_ascii=False)
+            d_digest = dict(d)
+            d_digest.pop("timestamp", None)
+            if isinstance(d_digest.get("telemetry"), dict):
+                t_copy = dict(d_digest["telemetry"])
+                t_copy.pop("ts", None)
+                t_copy.pop("uptime_sec", None)
+                if isinstance(t_copy.get("idlecrews_app"), dict):
+                    app_copy = dict(t_copy["idlecrews_app"])
+                    app_copy.pop("uptime_sec", None)
+                    app_copy.pop("backend_cpu_pct", None)
+                    app_copy.pop("adapter_poll_ms", None)
+                    t_copy["idlecrews_app"] = app_copy
+                d_digest["telemetry"] = t_copy
+            digest = json.dumps(d_digest, ensure_ascii=False)
+            with self._cache_lock:
+                if self._cache_gen == gen_before:
+                    self._cached_snap = snap
+                    self._cached_json = raw_json
+                    self._cached_digest = digest
+                    self._cached_at_mono = time.monotonic()
+                    return snap, raw_json, digest
         return snap, raw_json, digest
+
+    def _refresh_snapshot_now(self) -> Tuple[Any, str, str]:
+        """Run one engine.tick() serialized under _refresh_lock with generation guard (prevents stale privacy resurrection & N-client SSE stampedes!)."""
+        with self._refresh_lock:
+            return self._refresh_snapshot_locked()
 
     def _start_poller(self) -> None:
         if self._poller_thread is not None and self._poller_thread.is_alive():
@@ -220,6 +232,7 @@ class IdleCrewsServer:
 
     def _invalidate_snapshot_cache(self) -> None:
         with self._cache_lock:
+            self._cache_gen += 1
             self._cached_snap = None
 
     def _get_cached_snapshot(self, force_fresh: bool = False) -> Tuple[Any, str, str]:
@@ -228,10 +241,18 @@ class IdleCrewsServer:
             raw_json = self._cached_json
             digest = self._cached_digest
             age = time.monotonic() - self._cached_at_mono
-        # If poller isn't started (e.g. unit test calling snapshot_json directly) or explicitly forced, refresh cleanly
-        if force_fresh or snap is None or (self._poller_thread is None and age > 0.25):
-            return self._refresh_snapshot_now()
-        return snap, raw_json, digest
+        if not force_fresh and snap is not None and (self._poller_thread is not None or age <= 0.25):
+            return snap, raw_json, digest
+        # Coalesce concurrent N-client wakeups behind _refresh_lock so only 1 tick executes per invalidation
+        with self._refresh_lock:
+            with self._cache_lock:
+                snap2 = self._cached_snap
+                raw2 = self._cached_json
+                dig2 = self._cached_digest
+                age2 = time.monotonic() - self._cached_at_mono
+            if not force_fresh and snap2 is not None and (self._poller_thread is not None or age2 <= 0.25):
+                return snap2, raw2, dig2
+            return self._refresh_snapshot_locked()
 
     def snapshot_json(self) -> str:
         _, raw_json, _ = self._get_cached_snapshot()
@@ -434,11 +455,15 @@ class IdleCrewsServer:
                     return
 
                 if path == "/api/style":
-                    self._send_json(srv.engine.get_style())
+                    with srv._lock:
+                        st_out = srv.engine.get_style()
+                    self._send_json(st_out)
                     return
 
                 if path == "/api/language":
-                    self._send_json(srv.engine.get_language())
+                    with srv._lock:
+                        lg_out = srv.engine.get_language()
+                    self._send_json(lg_out)
                     return
 
                 if path == "/api/metrics":
@@ -607,7 +632,7 @@ class IdleCrewsServer:
                         persist = data.get("persist", True) is True
                         with srv._lock:
                             srv.engine.set_mode(mode, persist=persist)
-                        srv._invalidate_snapshot_cache()
+                            srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, "mode": mode})
@@ -629,7 +654,7 @@ class IdleCrewsServer:
                                 shuffle=raw_shuffle,
                                 theme=data.get("theme") if "theme" in data else None,
                             )
-                        srv._invalidate_snapshot_cache()
+                            srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, **st})
@@ -645,7 +670,7 @@ class IdleCrewsServer:
                     if pmode in ("safe", "minimal", "full"):
                         with srv._lock:
                             srv.engine.set_privacy_mode(pmode)
-                        srv._invalidate_snapshot_cache()
+                            srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, "privacy_mode": pmode})
@@ -657,7 +682,7 @@ class IdleCrewsServer:
                     try:
                         with srv._lock:
                             lg = srv.engine.set_language(data.get("language"))
-                        srv._invalidate_snapshot_cache()
+                            srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         srv._notify_tray()
                         self._send_json({"ok": True, **lg})
@@ -674,7 +699,7 @@ class IdleCrewsServer:
                     if sid:
                         with srv._lock:
                             srv.engine.rename_session(sid, alias)
-                        srv._invalidate_snapshot_cache()
+                            srv._invalidate_snapshot_cache()
                         srv._poll_wake.set()
                         self._send_json({"ok": True, "session_id": sid, "alias": alias})
                         return
@@ -766,7 +791,13 @@ class IdleCrewsServer:
                             buf_bytes = (txt + "\x00").encode("utf-16-le")
                             with _CLIPBOARD_LOCK:
                                 u32, k32 = _get_win_clipboard_dlls()
-                                if u32.OpenClipboard(None):
+                                opened = False
+                                for _attempt in range(5):
+                                    if u32.OpenClipboard(None):
+                                        opened = True
+                                        break
+                                    time.sleep(0.015)
+                                if opened:
                                     hmem = None
                                     try:
                                         u32.EmptyClipboard()
@@ -811,6 +842,7 @@ class IdleCrewsServer:
                     try:
                         import importlib.util
                         import site as _site
+                        import sysconfig as _sysconfig
                         from idlecrews.paths import get_bundle_root, get_repo_root
 
                         with _HOOK_LOCK:
@@ -819,12 +851,10 @@ class IdleCrewsServer:
                             cands = [
                                 repo_root / "examples" / "cursor_hook.py",
                                 bundle_root / "examples" / "cursor_hook.py",
-                                Path(sys.prefix) / "share" / "idlecrews" / "examples" / "cursor_hook.py",
-                                Path(sys.base_prefix) / "share" / "idlecrews" / "examples" / "cursor_hook.py",
                             ]
-                            ub = getattr(_site, "USER_BASE", None)
-                            if ub:
-                                cands.append(Path(ub) / "share" / "idlecrews" / "examples" / "cursor_hook.py")
+                            for _b in (_sysconfig.get_path("data"), sys.prefix, sys.base_prefix, getattr(_site, "USER_BASE", None)):
+                                if _b:
+                                    cands.append(Path(_b) / "share" / "idlecrews" / "examples" / "cursor_hook.py")
                             sc_path = next((p for p in cands if p.is_file()), None)
                             if sc_path is None:
                                 self._send_json({"ok": False, "error": "cursor_hook.py not found"}, status=500)
@@ -846,7 +876,7 @@ class IdleCrewsServer:
                             else "Could not update ~/.cursor/hooks.json"
                         )
                         self._send_json(
-                            {"ok": bool(ok_h), "installed": bool(want_install and ok_h), "message": safe_msg},
+                            {"ok": bool(ok_h), "installed": bool(want_install) if ok_h else (not want_install), "message": safe_msg},
                             status=200 if ok_h else 400,
                         )
                     except Exception:
@@ -868,7 +898,7 @@ class IdleCrewsServer:
                 if path == "/api/event":
                     with srv._lock:
                         result = srv.engine.ingest_event(data)
-                    srv._invalidate_snapshot_cache()
+                        srv._invalidate_snapshot_cache()
                     srv._poll_wake.set()
                     if result.get("switched_to_live"):
                         srv._notify_tray()
@@ -879,7 +909,7 @@ class IdleCrewsServer:
                     action = str(data.get("action") or "")
                     with srv._lock:
                         srv.engine.trigger_demo(action)
-                    srv._invalidate_snapshot_cache()
+                        srv._invalidate_snapshot_cache()
                     srv._poll_wake.set()
                     srv._notify_tray()
                     self._send_json({"ok": True, "action": action})

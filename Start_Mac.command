@@ -16,18 +16,19 @@ done
 APP_DIR="$(CDPATH='' cd -P "$(dirname "$SOURCE")" && pwd)"
 cd "$APP_DIR" || exit 1
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
+# Preserve user PATH priority (pyenv/conda/nvm/custom shims) while appending standard macOS Python fallback dirs
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"
 export PYTHONUTF8=1
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
-# Locate a real Python 3.9+ without triggering Apple's /usr/bin/python3 Xcode CLT popup stub
+# Locate a real Python 3.9+ honoring user PATH first, without triggering Apple's /usr/bin/python3 Xcode CLT popup stub
 PY_BIN=""
 for cand in \
+  "$(command -v python3 2>/dev/null || true)" \
   /opt/homebrew/bin/python3 \
   /usr/local/bin/python3 \
   /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
-  /Library/Frameworks/Python.framework/Versions/3.*/bin/python3 \
-  "$(command -v python3 2>/dev/null || true)"; do
+  /Library/Frameworks/Python.framework/Versions/3.*/bin/python3; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
   if [ "$cand" = "/usr/bin/python3" ]; then
     if ! xcode-select -p >/dev/null 2>&1; then

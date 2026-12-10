@@ -46,6 +46,7 @@ TOOL_TO_ACTIVITY: Tuple[Tuple[str, str], ...] = (
     ("notebookedit", "coding"),
     ("edit", "coding"),
     ("write", "coding"),
+    ("killshell", "terminal"),
     ("bash", "terminal"),
     ("websearch", "web"),
     ("webfetch", "web"),
@@ -78,6 +79,9 @@ def _validated_loopback_url(raw_url: str) -> str:
         return DEFAULT_URL
 
 
+_LAST_PORT_HOSTS: Dict[int, List[str]] = {}
+
+
 def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
     """Return subset of candidates currently listening on Windows IPv4/IPv6 loopback/wildcard in ~0.2ms."""
     if sys.platform != "win32" or not candidates:
@@ -85,6 +89,7 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
     try:
         iphlpapi = ctypes.windll.iphlpapi
         found: Set[int] = set()
+        port_hosts: Dict[int, List[str]] = {}
         size = ctypes.c_ulong(0)
         iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 0, 0)
         if size.value > 4:
@@ -111,6 +116,9 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                     p = socket.ntohs(lport & 0xFFFF)
                     if p in candidates:
                         found.add(p)
+                        port_hosts.setdefault(p, [])
+                        if "127.0.0.1" not in port_hosts[p]:
+                            port_hosts[p].append("127.0.0.1")
         try:
             size6 = ctypes.c_ulong(0)
             iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size6), False, 23, 3, 0)
@@ -139,8 +147,13 @@ def _win32_listening_ports(candidates: Set[int]) -> Optional[Set[int]]:
                         p = socket.ntohs(lport & 0xFFFF)
                         if p in candidates:
                             found.add(p)
+                            port_hosts.setdefault(p, [])
+                            if "::1" not in port_hosts[p]:
+                                port_hosts[p].append("::1")
         except Exception:
             pass
+        _LAST_PORT_HOSTS.clear()
+        _LAST_PORT_HOSTS.update(port_hosts)
         return found
     except Exception:
         return None
@@ -268,13 +281,17 @@ def _resolve_hook_python() -> str:
     import shutil
     import subprocess
 
+    venv_fallback = ""
     if not getattr(sys, "frozen", False) and sys.executable:
-        if os.path.basename(sys.executable).lower() == "pythonw.exe":
-            sibling = os.path.join(os.path.dirname(sys.executable), "python.exe")
-            if _is_real_python_exe(sibling):
-                return sibling
-        elif _is_real_python_exe(sys.executable):
-            return sys.executable
+        cand_self = sys.executable
+        if os.path.basename(cand_self).lower() == "pythonw.exe":
+            cand_self = os.path.join(os.path.dirname(cand_self), "python.exe")
+        if _is_real_python_exe(cand_self):
+            low_self = cand_self.replace("/", "\\").lower()
+            if "\\idlecrews\\.venv\\" in low_self:
+                venv_fallback = cand_self
+            else:
+                return cand_self
     names = ("python.exe", "python3.exe") if sys.platform == "win32" else ("python3", "python")
     for d in os.environ.get("PATH", "").split(os.pathsep):
         d = d.strip().strip('"')
@@ -312,7 +329,7 @@ def _resolve_hook_python() -> str:
             found = shutil.which(name) or ""
             if _is_real_python_exe(found):
                 return found
-    return ""
+    return venv_fallback
 
 
 def _drain_stdin_bounded(limit: int = 131072) -> None:
@@ -327,8 +344,15 @@ def _drain_stdin_bounded(limit: int = 131072) -> None:
         pass
 
 
+def _ps_safe_literal(raw_path: str) -> str:
+    """Encode a path as a PowerShell single-quoted expression with ZERO $, backtick, %, or double-quotes."""
+    s = raw_path.replace("\\", "/").replace("'", "''")
+    s = s.replace("$", "'+[char]36+'").replace("`", "'+[char]96+'").replace("%", "'+[char]37+'").replace('"', "'+[char]34+'")
+    return f"'{s}'"
+
+
 def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
-    """Wrap hook in a 1-line fail-open wrapper so moving/deleting IdleCrews (or upgrading Python on macOS) ALWAYS exits 0!"""
+    """Wrap hook in a 1-line fail-open wrapper so moving/deleting IdleCrews (or upgrading Python) ALWAYS exits 0!"""
     py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
     resolved_sp = str(script_path.resolve())
     if sys.platform != "win32":
@@ -337,15 +361,15 @@ def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
         py_q = shlex.quote(py)
         sp_q = shlex.quote(resolved_sp)
         return f"[ -f {sp_q} ] && {py_q} -S {sp_q} || true"
-    # On Windows, Claude Code may invoke hooks under Git Bash, PowerShell, or cmd.exe;
-    # keep the direct quoted Python wrapper shell-agnostic across Windows runners.
-    sp = resolved_sp.replace("\\", "/")
-    py_q = py.replace("\\", "/")
+    # On Windows, Claude Code may invoke hooks under Git Bash, PowerShell, or cmd.exe.
+    # PowerShell wrapper with _ps_safe_literal (ZERO $, `, %, or \" inside outer double quotes) prevents
+    # command/variable injection AND exits 0 even if python.exe / .venv / script is deleted!
+    py_ps = _ps_safe_literal(py)
+    sp_ps = _ps_safe_literal(resolved_sp)
     return (
-        f'"{py_q}" -S -c '
-        f'"import os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; sys.argv=[p]+sys.argv[2:]; '
-        f'exec(\'try:\\n os.path.isfile(p) and runpy.run_path(p,run_name=m)\\nexcept Exception:\\n pass\')" '
-        f'"{sp}"'
+        f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+        f'"try {{ if ((Test-Path -LiteralPath ({py_ps})) -and (Test-Path -LiteralPath ({sp_ps}))) '
+        f'{{ & ({py_ps}) -S ({sp_ps}) }} }} catch {{}}; exit 0"'
     )
 
 
@@ -618,9 +642,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 payload["detail"] = f"Updating plan ({done_c}/{len(todos)})"
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    sent = False
     for p_try in target_ports:
-        if _fast_post_json(host, p_try, path, body, timeout=0.25):
+        if sent:
             break
+        hosts_try = [host] if env_url else (_LAST_PORT_HOSTS.get(p_try) or (["127.0.0.1", "::1"] if sys.platform != "win32" else [host]))
+        for h_try in hosts_try:
+            if _fast_post_json(h_try, p_try, path, body, timeout=0.25):
+                sent = True
+                break
     return 0
 
 

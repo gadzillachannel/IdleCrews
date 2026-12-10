@@ -64,6 +64,7 @@ class _LMChatTrack:
     turn_steps: int = 0
     tasks_done: int = 0
     color_index: int = 0
+    sensitive_prompt: bool = False
 
 
 def _safe_nonneg_int(val: object, default: int = 0) -> int:
@@ -149,9 +150,9 @@ class LMStudioChatAdapter(AgentAdapter):
                     "asst_ms": _safe_nonneg_int(d.get("assistantLastMessagedAt"), 0),
                     "model": _short_model(model_id),
                 }
-            # Bounded head+tail fast scan for >2 MB conversations
+            # Bounded head+tail fast scan for >2 MB conversations (32 KB head survives long systemPrompt!)
             with path.open("rb") as fh:
-                head = fh.read(4096).decode("utf-8", errors="ignore")
+                head = fh.read(32768).decode("utf-8", errors="ignore")
                 fh.seek(max(0, size - 16384))
                 tail = fh.read(16384).decode("utf-8", errors="ignore")
             nums = {k: _safe_nonneg_int(v, 0) for k, v in _TAIL_NUM_RE.findall(head)}
@@ -180,7 +181,11 @@ class LMStudioChatAdapter(AgentAdapter):
         tr.last_mtime = mtime
 
         if parsed["name"]:
-            tr.title = str(parsed["name"])[:64]
+            raw_title_full = str(parsed["name"])
+            if self.privacy.is_sensitive_text(raw_title_full):
+                tr.sensitive_prompt = True
+            elif not tr.sensitive_prompt:
+                tr.title = raw_title_full[:64]
         if parsed["model"]:
             tr.model = str(parsed["model"])[:64]
         tok_c = int(parsed["tokenCount"] or 0)
@@ -280,7 +285,11 @@ class LMStudioChatAdapter(AgentAdapter):
                 tr.activity = "idle"
                 tr.raw_detail = raw_detail
 
-            raw_name = f"LM · {tr.title}" if tr.title else (f"LM · {tr.model}" if tr.model else "LM Studio")
+            raw_name = (
+                "LM Studio"
+                if (tr.sensitive_prompt and self.privacy.mode == "safe")
+                else (f"LM · {tr.title}" if tr.title else (f"LM · {tr.model}" if tr.model else "LM Studio"))
+            )
             safe_proj = self.privacy.sanitize_project("LM Studio")
             safe_name = self.privacy.sanitize_session_name(
                 session_id=tr.crew_id,

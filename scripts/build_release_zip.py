@@ -83,6 +83,8 @@ def collect_files() -> list[Path]:
             rel_parts = set(p.relative_to(ROOT).parts)
             if rel_parts & FORBIDDEN_PARTS:
                 continue
+            if any(part.endswith((".egg-info", ".dist-info")) for part in rel_parts):
+                continue
             if p.suffix.lower() in FORBIDDEN_SUFFIXES:
                 continue
             files.append(p)

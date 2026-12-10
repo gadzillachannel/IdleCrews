@@ -8,6 +8,7 @@ import os
 import signal
 import site
 import sys
+import sysconfig
 import threading
 import urllib.request
 import webbrowser
@@ -73,6 +74,27 @@ def _is_idlecrews_running_on(bind_host: str, port: int) -> bool:
     return False
 
 
+def _share_data_roots() -> list[Path]:
+    """Return candidate share/idlecrews data directories (handles Debian/Ubuntu /usr/local/share/idlecrews wheels too!)."""
+    roots: list[Path] = []
+    seen: set[str] = set()
+    raw_cands: list[Optional[str]] = [
+        sysconfig.get_path("data"),
+        sys.prefix,
+        sys.base_prefix,
+        getattr(site, "USER_BASE", None),
+    ]
+    for base in raw_cands:
+        if not base:
+            continue
+        p = Path(base) / "share" / "idlecrews"
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+    return roots
+
+
 def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str, show_dialog: bool = False) -> int:
     import importlib.util
 
@@ -80,12 +102,7 @@ def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str, sho
     candidates = [
         repo_root / "examples" / script_name,
         bundle_root / "examples" / script_name,
-        Path(sys.prefix) / "share" / "idlecrews" / "examples" / script_name,
-        Path(sys.base_prefix) / "share" / "idlecrews" / "examples" / script_name,
-    ]
-    user_base = getattr(site, "USER_BASE", None)
-    if user_base:
-        candidates.append(Path(user_base) / "share" / "idlecrews" / "examples" / script_name)
+    ] + [r / "examples" / script_name for r in _share_data_roots()]
     script_path: Optional[Path] = next((p for p in candidates if p.is_file()), None)
     if script_path is None:
         msg = f"Could not locate examples/{script_name} from {repo_root}"
@@ -141,31 +158,84 @@ def main(argv=None) -> int:
     parser.add_argument("--install-cursor-hook", action="store_true", help="Install safe fail-open Cursor IDE hook (~/.cursor/hooks.json)")
     parser.add_argument("--uninstall-cursor-hook", action="store_true", help="Remove IdleCrews hook from ~/.cursor/hooks.json")
     parser.add_argument("--uninstall-cleanup", action="store_true", help="Stop running overlay and remove optional IDE hooks cleanly")
+    parser.add_argument("--sync-titles-hook", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--sync-titles-worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--check-overlay-imports", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if args.check_overlay_imports:
+        try:
+            import idlecrews.blank_finder  # noqa: F401
+            if sys.platform == "win32":
+                import idlecrews.overlay_win  # noqa: F401
+                import PIL.Image  # noqa: F401
+                import PIL.ImageGrab  # noqa: F401
+                import psutil  # noqa: F401
+                import pystray  # noqa: F401
+        except Exception as exc:
+            _safe_print(f"overlay import check failed: {exc}", sys.stderr)
+            return 1
+        _safe_print("overlay imports OK")
+        return 0
+    if args.sync_titles_worker:
+        from idlecrews.sync_titles import main as _st_main
+        return int(_st_main(["--worker"]))
+    if args.sync_titles_hook:
+        from idlecrews.sync_titles import main as _st_main
+        return int(_st_main(["--hook", str(args.sync_titles_hook)]))
 
     repo_root = get_repo_root()
     bundle_root = get_bundle_root()
     if args.uninstall_cleanup:
+        import json
         import socket
+        from idlecrews.paths import get_config_dir, get_logs_dir
 
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        shutdown_ports = []
+        try:
+            pid_file = get_logs_dir(repo_root) / "overlay.pid"
+            if pid_file.is_file():
+                pf = json.loads(pid_file.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00"))
+                if isinstance(pf, dict):
+                    cp = int(pf.get("port") or 0)
+                    if 1 <= cp <= 65535:
+                        shutdown_ports.append(cp)
+        except Exception:
+            pass
         for p in range(47821, 47830):
-            try:
-                with socket.create_connection(("127.0.0.1", p), timeout=0.12):
+            if p not in shutdown_ports:
+                shutdown_ports.append(p)
+        for p in shutdown_ports:
+            for host_try in ("127.0.0.1", "::1"):
+                try:
+                    with socket.create_connection((host_try, p), timeout=0.12):
+                        pass
+                    h_fmt = f"[{host_try}]" if ":" in host_try else host_try
+                    req = urllib.request.Request(
+                        f"http://{h_fmt}:{p}/api/overlay/shutdown",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Origin": f"http://{h_fmt}:{p}"},
+                        method="POST",
+                    )
+                    with opener.open(req, timeout=1.0):
+                        pass
+                    break
+                except Exception:
                     pass
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{p}/api/overlay/shutdown",
-                    data=b"{}",
-                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{p}"},
-                    method="POST",
-                )
-                with opener.open(req, timeout=1.0):
-                    pass
-            except Exception:
-                pass
         try:
             from idlecrews.sync_titles import set_antigravity_hook
             set_antigravity_hook(False)
+        except Exception:
+            pass
+        # Keep persisted overlay.json auto_launch_with_antigravity in sync with hook removal (prevents stale checkmark on reinstall!)
+        try:
+            ov_cfg = get_config_dir(repo_root) / "overlay.json"
+            if ov_cfg.is_file():
+                raw_ov = json.loads(ov_cfg.read_text(encoding="utf-8-sig"))
+                if isinstance(raw_ov, dict) and raw_ov.get("auto_launch_with_antigravity"):
+                    raw_ov["auto_launch_with_antigravity"] = False
+                    ov_cfg.write_text(json.dumps(raw_ov, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         except Exception:
             pass
         for script_name in ("claude_code_hook.py", "cursor_hook.py"):
@@ -201,13 +271,9 @@ def main(argv=None) -> int:
     ui_candidates = [
         bundle_root / "ui",
         repo_root / "ui",
-        Path(sys.prefix) / "share" / "idlecrews" / "ui",
-        Path(sys.base_prefix) / "share" / "idlecrews" / "ui",
+    ] + [r / "ui" for r in _share_data_roots()] + [
         Path(__file__).resolve().parent / "ui",
     ]
-    user_base = getattr(site, "USER_BASE", None)
-    if user_base:
-        ui_candidates.insert(4, Path(user_base) / "share" / "idlecrews" / "ui")
     ui_dir = next((p for p in ui_candidates if (p / "index.html").is_file()), ui_candidates[0])
     if not (ui_dir / "index.html").is_file():
         _safe_print(f"UI directory missing index.html: {ui_dir}", sys.stderr)
@@ -274,10 +340,55 @@ def main(argv=None) -> int:
         url = _format_browser_url(bind_host, chosen_port)
 
         preview_tray = None
+        preview_tray_thread: Optional[threading.Thread] = None
+        preview_tray_lock = threading.Lock()
+        preview_tray_stop_ev = threading.Event()
+
+        def _teardown_preview_tray() -> None:
+            nonlocal preview_tray, preview_tray_thread
+            preview_tray_stop_ev.set()
+            with preview_tray_lock:
+                icon_ref = preview_tray
+                thr_ref = preview_tray_thread
+                preview_tray = None
+                preview_tray_thread = None
+            if icon_ref is not None:
+                if sys.platform == "win32":
+                    try:
+                        import ctypes
+
+                        u32 = ctypes.WinDLL("user32")
+                        u32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+                        u32.PostMessageW.restype = ctypes.c_int
+                        for attr in ("_menu_hwnd", "_hwnd"):
+                            mh = getattr(icon_ref, attr, None)
+                            if mh:
+                                u32.PostMessageW(ctypes.c_void_p(int(mh)), 0x001F, 0, 0)  # WM_CANCELMODE
+                    except Exception:
+                        pass
+                try:
+                    icon_ref.visible = False  # Synchronous NIM_DELETE -> zero ghost tray icon!
+                except Exception:
+                    pass
+                try:
+                    icon_ref.stop()
+                except Exception:
+                    pass
+            if thr_ref is not None and thr_ref.is_alive() and threading.current_thread() is not thr_ref:
+                try:
+                    thr_ref.join(timeout=1.5)
+                except Exception:
+                    pass
 
         def _start_preview_tray_if_frozen(bound_port: int, bound_url: str) -> None:
-            nonlocal preview_tray
-            if not (is_frozen() and sys.platform == "win32" and args.preview):
+            nonlocal preview_tray, preview_tray_thread
+            # On frozen Windows GUI (console=False), ALWAYS provide a tray icon for --preview AND --no-browser
+            # so the process is never an invisible unkillable orphan! (Set IDLECREWS_NO_TRAY=1 in headless CI tests.)
+            if not (is_frozen() and sys.platform == "win32" and (args.preview or args.no_browser)):
+                return
+            if (os.environ.get("IDLECREWS_NO_TRAY") or "").strip().lower() in ("1", "true", "yes"):
+                return
+            if preview_tray_stop_ev.is_set():
                 return
             try:
                 import ctypes
@@ -312,34 +423,60 @@ def main(argv=None) -> int:
                 def _open_ui(_icon=None, _item=None):
                     _open_browser_safe(bound_url)
 
-                def _quit_preview(icon=None, _item=None):
+                def _quit_preview(icon=None, _item=None, wait_stop: bool = False):
+                    preview_tray_stop_ev.set()
                     try:
                         if icon is not None:
+                            icon.visible = False
                             icon.stop()
                     except Exception:
                         pass
-                    threading.Thread(target=cand_srv.stop, daemon=True).start()
+                    t_stop = threading.Thread(target=cand_srv.stop, daemon=True)
+                    t_stop.start()
+                    if wait_stop:
+                        t_stop.join(timeout=1.5)
+
+                def _setup_preview_tray(icon):
+                    should_stop = False
+                    with preview_tray_lock:
+                        if preview_tray_stop_ev.is_set():
+                            should_stop = True
+                        else:
+                            icon.visible = True
+                    if should_stop:
+                        try:
+                            icon.visible = False
+                            icon.stop()
+                        except Exception:
+                            pass
 
                 menu = pystray.Menu(
                     pystray.MenuItem("Open IdleCrews in Browser", _open_ui, default=True),
                     pystray.MenuItem("Exit IdleCrews", _quit_preview),
                 )
-                preview_tray = _PreviewTrayIcon("IdleCrewsPreview", img, f"IdleCrews Preview ({bound_port})", menu)
-                handlers = getattr(preview_tray, "_message_handlers", None)
-                if isinstance(handlers, dict):
-                    handlers[0x0011] = lambda _w, _l: 1  # WM_QUERYENDSESSION
-                    handlers[0x0016] = lambda w, _l: (_quit_preview(preview_tray) if w else None) or 0  # WM_ENDSESSION
-                    handlers[0x0010] = lambda _w, _l: _quit_preview(preview_tray) or 0  # WM_CLOSE
-                threading.Thread(target=preview_tray.run, name="idlecrews-preview-tray", daemon=True).start()
+                with preview_tray_lock:
+                    if preview_tray_stop_ev.is_set():
+                        return
+                    preview_tray = _PreviewTrayIcon("IdleCrewsPreview", img, f"IdleCrews Preview ({bound_port})", menu)
+                    handlers = getattr(preview_tray, "_message_handlers", None)
+                    if isinstance(handlers, dict):
+                        handlers[0x0011] = lambda _w, _l: 1  # WM_QUERYENDSESSION
+                        handlers[0x0016] = lambda w, _l, _ic=preview_tray: (_quit_preview(_ic, wait_stop=True) if w else None) or 0  # WM_ENDSESSION
+                        handlers[0x0010] = lambda _w, _l, _ic=preview_tray: _quit_preview(_ic) or 0  # WM_CLOSE
+                    preview_tray_thread = threading.Thread(
+                        target=preview_tray.run,
+                        kwargs={"setup": _setup_preview_tray},
+                        name="idlecrews-preview-tray",
+                        daemon=True,
+                    )
+                    preview_tray_thread.start()
             except Exception:
-                preview_tray = None
+                with preview_tray_lock:
+                    preview_tray = None
+                    preview_tray_thread = None
 
         def _shutdown_preview() -> None:
-            if preview_tray is not None:
-                try:
-                    preview_tray.stop()
-                except Exception:
-                    pass
+            _teardown_preview_tray()
             try:
                 cand_srv.stop()
             except Exception:
@@ -364,11 +501,7 @@ def main(argv=None) -> int:
                 t.start()
 
         def _shutdown_async() -> None:
-            if preview_tray is not None:
-                try:
-                    preview_tray.stop()
-                except Exception:
-                    pass
+            _teardown_preview_tray()
             cand_srv.stop()
 
         def _handle_sigterm(_signum, _frame) -> None:
@@ -395,6 +528,23 @@ def main(argv=None) -> int:
             last_err = exc
             if cand_port > 0 and _is_idlecrews_running_on(bind_host, cand_port):
                 existing_url = _format_browser_url(bind_host, cand_port)
+                if args.mode in ("demo", "live"):
+                    try:
+                        import json as _json
+                        req_m = urllib.request.Request(
+                            existing_url.rstrip("/") + "/api/mode",
+                            data=_json.dumps({"mode": args.mode, "persist": False}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Origin": existing_url.rstrip("/"),
+                            },
+                            method="POST",
+                        )
+                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        with opener.open(req_m, timeout=1.5):
+                            pass
+                    except Exception:
+                        pass
                 _safe_print(f"IdleCrews is already running at {existing_url}")
                 if not args.no_browser and not is_headless_linux and not is_ssh:
                     _open_browser_safe(existing_url)
@@ -404,11 +554,7 @@ def main(argv=None) -> int:
             _safe_print("\nIdleCrews stopped.")
             return 0
         finally:
-            if preview_tray is not None:
-                try:
-                    preview_tray.stop()
-                except Exception:
-                    pass
+            _teardown_preview_tray()
 
     _safe_print(
         f"Could not bind {bind_host}:{args.port}-{chosen_port} ({last_err}). Close conflicting apps and try again.",

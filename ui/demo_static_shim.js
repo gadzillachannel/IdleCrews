@@ -53,14 +53,41 @@
     if (state.pulses.length > 24) state.pulses.splice(0, state.pulses.length - 24);
   }
 
-  function applyPrivacyName(rawName, idx) {
-    if (state.privacy_mode === "minimal") return `Agent ${String.fromCharCode(65 + (idx % 26))}`;
+  function safeTrim32(str) {
+    const clean = String(str || "").trim();
+    if (!clean) return "";
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      try {
+        const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        const out = [];
+        for (const item of seg.segment(clean)) {
+          out.push(item.segment);
+          if (out.length >= 32) break;
+        }
+        return out.join("");
+      } catch (_) {}
+    }
+    const prim = window.IdleCrewsPrimitives;
+    if (prim && typeof prim.trimLabel === "function") return prim.trimLabel(clean, 32);
+    return Array.from(clean).slice(0, 32).join("");
+  }
+
+  function applyPrivacyName(rawName, idx, isSub) {
+    if (state.privacy_mode === "minimal") {
+      return isSub ? `Sub #${idx + 1}` : `Agent ${String.fromCharCode(65 + (idx % 26))}`;
+    }
     return rawName;
   }
 
-  function applyPrivacyProject(rawProj, idx) {
-    if (state.privacy_mode === "minimal") return `Project #${idx + 1}`;
-    return rawProj;
+  function mapPrivacyProjects(list) {
+    const slotMap = new Map();
+    return list.map((c) => {
+      if (state.privacy_mode !== "minimal") return c.project;
+      const key = String(c.project || "");
+      if (!key) return "";
+      if (!slotMap.has(key)) slotMap.set(key, `Project #${slotMap.size + 1}`);
+      return slotMap.get(key);
+    });
   }
 
   function buildSnapshot() {
@@ -71,10 +98,12 @@
     state.extraSubs = state.extraSubs.filter((s) => s.expires_at > t);
     state.customCrews = state.customCrews.filter((c) => c.expires_at > t);
 
-    const isHuddle = (elapsed >= 6 && elapsed < 14) || (state.boosts.huddle && state.boosts.huddle > t);
+    const manualArchive = Boolean(state.boosts.ask_archive && state.boosts.ask_archive > t);
+    const manualHuddle = Boolean(state.boosts.huddle && state.boosts.huddle > t);
+    const isArchive = manualArchive || (!manualHuddle && elapsed >= 22 && elapsed < 30);
+    const isHuddle = (!isArchive) && (manualHuddle || (elapsed >= 6 && elapsed < 14));
     const isGpu = (elapsed >= 2 && elapsed < 18) || (state.boosts.local_ai && state.boosts.local_ai > t);
     const isWeb = (elapsed >= 12 && elapsed < 22) || (state.boosts.web && state.boosts.web > t);
-    const isArchive = (elapsed >= 22 && elapsed < 30) || (state.boosts.ask_archive && state.boosts.ask_archive > t);
     const frontDone = Boolean(state.boosts.done && state.boosts.done > t);
     const docsWorking = elapsed >= 28 && elapsed < 34;
     if (docsWorking) {
@@ -191,6 +220,7 @@
       {
         id: "demo-sub-browser",
         name: "Browser",
+        full_name: "Browser",
         project: "Research",
         tool: "antigravity",
         source: "demo",
@@ -201,11 +231,14 @@
         is_subagent: true,
         parent_id: "demo-research",
         color_index: 0,
+        turn_steps: 2,
+        turn_started_at: bootEpoch - 10,
         updated_at: t,
       },
       {
         id: "demo-sub-artist",
         name: "Artist",
+        full_name: "Artist",
         project: "MLStudio",
         tool: "local_ai",
         source: "demo",
@@ -216,6 +249,8 @@
         is_subagent: true,
         parent_id: "demo-ml",
         color_index: 3,
+        turn_steps: 3,
+        turn_started_at: bootEpoch - 15,
         updated_at: t,
       },
     ];
@@ -223,19 +258,23 @@
     for (const s of state.extraSubs) rawCrews.push(Object.assign({}, s, { updated_at: t }));
     for (const c of state.customCrews) rawCrews.push(Object.assign({}, c, { updated_at: t }));
 
-    const crews = rawCrews.map((c, idx) => {
-      const customName = state.renames[c.id];
-      const name = customName || (c.is_subagent ? c.name : applyPrivacyName(c.name, idx));
-      const project = applyPrivacyProject(c.project, idx);
-      const detail = state.privacy_mode === "minimal" ? "" : c.detail;
-      return Object.assign({}, c, { name, project, detail });
-    });
+    const isMin = state.privacy_mode === "minimal";
+    const sanitizeList = (arr) => {
+      const mappedProjs = mapPrivacyProjects(arr);
+      return arr.map((c, idx) => {
+        const customName = isMin ? "" : (state.renames[c.id] || "");
+        const name = customName || applyPrivacyName(c.name, idx, Boolean(c.is_subagent));
+        const full_name = customName || (isMin ? name : (c.full_name || name));
+        const project = mappedProjs[idx];
+        const detail = isMin ? "" : c.detail;
+        const tool = isMin ? "agent" : c.tool;
+        const source = isMin ? "agent" : c.source;
+        return Object.assign({}, c, { name, full_name, project, detail, tool, source });
+      });
+    };
 
-    const activeCrews = state.mode === "live" ? state.customCrews.map((c, idx) => Object.assign({}, c, {
-      name: state.renames[c.id] || applyPrivacyName(c.name, idx),
-      project: applyPrivacyProject(c.project, idx),
-      detail: state.privacy_mode === "minimal" ? "" : c.detail,
-    })) : crews;
+    const crews = sanitizeList(rawCrews);
+    const activeCrews = state.mode === "live" ? sanitizeList(state.customCrews) : crews;
 
     const activeCtxTok = activeCrews.reduce((s, c) => s + (Number(c.context_tokens) || 0), 0);
     const cumOutTok = activeCrews.reduce((s, c) => s + (Number(c.total_output_tokens) || 0), 0);
@@ -284,6 +323,7 @@
       state.docsDoneAt = t - 75;
       state.wasDocsWorking = false;
     } else if (action === "huddle" || action === "peer_chat") {
+      state.boosts.ask_archive = 0;
       state.boosts.huddle = t + 10;
       addPulse("demo-research", "demo-analytics", "ping", "Can we sync?", 3.2);
     } else if (action === "local_ai") {
@@ -295,7 +335,7 @@
     } else if (action === "ask_archive" || action === "archive") {
       state.boosts.huddle = 0;
       state.boosts.ask_archive = t + 10;
-      addPulse("demo-analytics", "ARCHIVE", "ask_archive", "Checking past log", 4.2);
+      addPulse("demo-analytics", "ARCHIVE", "ask_archive", "Past Log", 4.2);
     } else if (action === "sub_report" || action === "subagent_done") {
       addPulse("demo-sub-artist", "demo-ml", "report", "Delivered!", 3.5);
     } else if (action === "spawn_subagent" || action === "spawn_sub") {
@@ -312,6 +352,7 @@
       state.extraSubs.push({
         id: newId,
         name: pick.name,
+        full_name: pick.name,
         project: "WebApp",
         tool: "antigravity",
         source: "demo",
@@ -322,6 +363,8 @@
         is_subagent: true,
         parent_id: pick.parent,
         color_index: pick.col,
+        turn_steps: 1,
+        turn_started_at: t,
         expires_at: t + 14,
       });
       addPulse(pick.parent, newId, "spawn", `+${pick.name}`, 3.5);
@@ -412,8 +455,12 @@
       if (method === "POST" && body.language) {
         state.language = String(body.language);
         userPickedLang = true;
-        updateDownloadBannerCopy();
         broadcastSnapshot();
+        updateDownloadBannerCopy();
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => updateDownloadBannerCopy());
+        }
+        setTimeout(updateDownloadBannerCopy, 90);
       }
       return jsonResp({ ok: true, language: state.language });
     }
@@ -440,7 +487,7 @@
       if (method === "POST" && body.session_id) {
         const rawVal = body.alias !== undefined ? body.alias : body.name;
         const nextName = String(rawVal || "").trim();
-        if (nextName) state.renames[body.session_id] = nextName.slice(0, 32);
+        if (nextName) state.renames[body.session_id] = safeTrim32(nextName);
         else delete state.renames[body.session_id];
         broadcastSnapshot();
       }
@@ -569,6 +616,15 @@
     document.body.appendChild(wrap);
     updateDownloadBannerCopy();
     window.addEventListener("resize", updateDownloadBannerCopy);
+    if (typeof ResizeObserver !== "undefined") {
+      try {
+        const ro = new ResizeObserver(() => updateDownloadBannerCopy());
+        const tb = document.querySelector(".topbar");
+        const tp = document.getElementById("telemetryPill");
+        if (tb) ro.observe(tb);
+        if (tp) ro.observe(tp);
+      } catch (_) {}
+    }
     setTimeout(updateDownloadBannerCopy, 250);
   }
 

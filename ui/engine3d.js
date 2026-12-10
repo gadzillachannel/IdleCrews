@@ -137,16 +137,39 @@
 
     _bindPointer() {
       const c = this.canvas;
+      this._activePointers = new Map();
+      this._primaryPointerId = null;
+      this._pinchDist = 0;
+
+      const _pairDist = () => {
+        const pts = Array.from(this._activePointers.values());
+        if (pts.length < 2) return 0;
+        return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      };
+
       c.addEventListener("pointerdown", (e) => {
-        // Left-drag orbits camera; in desktop overlay mode Shift+Left-Drag moves the window directly!
+        // Left-drag / touch orbits camera; in desktop overlay mode Shift+Left-Drag moves the window directly!
         if (e.button !== 0 || ((this.isOverlay || this.transparentBg) && e.shiftKey)) return;
+        this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        try { c.setPointerCapture(e.pointerId); } catch (_) {}
+
+        if (this._activePointers.size >= 2) {
+          // 2-finger pinch-to-zoom: cancel single-finger orbit cleanly (zero whip-spin!)
+          this.dragging = false;
+          this.dragMoved = true;
+          this._downHitId = null;
+          this._primaryPointerId = null;
+          this._pinchDist = _pairDist();
+          return;
+        }
+
         const r = c.getBoundingClientRect();
         const px = e.clientX - r.left, py = e.clientY - r.top;
+        this._primaryPointerId = e.pointerId;
         this.dragging = true;
         this.dragMoved = false;
         this.dragX = e.clientX;
         this.dragY = e.clientY;
-        try { c.setPointerCapture(e.pointerId); } catch (_) {}
 
         const hit = this._hitTest(px, py);
         this._downHitId = hit ? hit.id : null;
@@ -161,12 +184,27 @@
 
       c.addEventListener("pointermove", (e) => {
         const r = c.getBoundingClientRect();
+        if (this._activePointers.has(e.pointerId)) {
+          this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }
+        if (this._activePointers.size >= 2) {
+          const d = _pairDist();
+          if (this._pinchDist > 8 && d > 8) {
+            this._userZoomed = true;
+            const ratio = clamp(this._pinchDist / d, 0.75, 1.35);
+            this.targetDist = clamp(this.targetDist * ratio, 7.0, 19.5);
+          }
+          this._pinchDist = d;
+          return;
+        }
         this.pointer.x = e.clientX - r.left;
         this.pointer.y = e.clientY - r.top;
-        if (this.dragging) {
-          if (typeof e.buttons === "number" && (e.buttons & 1) === 0) {
+        if (this.dragging && e.pointerId === this._primaryPointerId) {
+          if (e.pointerType === "mouse" && typeof e.buttons === "number" && (e.buttons & 1) === 0) {
             this.dragging = false;
             this._downHitId = null;
+            this._primaryPointerId = null;
+            this._activePointers.delete(e.pointerId);
             return;
           }
           const dx = e.clientX - this.dragX, dy = e.clientY - this.dragY;
@@ -186,9 +224,32 @@
         this.targetDist = clamp(this.targetDist + dy * 0.007, 7.0, 19.5);
       }, { passive: false });
 
-      c.addEventListener("pointerup", (e) => {
-        const wasClick = this.dragging && !this.dragMoved && this._downHitId;
+      const _releasePointer = (e, allowClick) => {
+        const wasPrimary = (e.pointerId === this._primaryPointerId);
+        const wasClick = allowClick && wasPrimary && this.dragging && !this.dragMoved && this._downHitId;
+        this._activePointers.delete(e.pointerId);
+        this._pinchDist = this._activePointers.size >= 2 ? _pairDist() : 0;
+
+        if (this._activePointers.size === 1) {
+          // One finger remains after 2-finger pinch -> anchor smoothly to remaining finger without whip-spin!
+          const [remId, remPt] = this._activePointers.entries().next().value;
+          this._primaryPointerId = remId;
+          this.dragging = true;
+          this.dragMoved = true;
+          this.dragX = remPt.x;
+          this.dragY = remPt.y;
+          this._downHitId = null;
+          return;
+        }
+        if (this._activePointers.size > 1) {
+          this.dragging = false;
+          this._downHitId = null;
+          this._primaryPointerId = null;
+          return;
+        }
+
         this.dragging = false;
+        this._primaryPointerId = null;
         if (wasClick) {
           const r = c.getBoundingClientRect();
           const hit = this._hitTest(e.clientX - r.left, e.clientY - r.top);
@@ -209,11 +270,13 @@
           }
         }
         this._downHitId = null;
-      });
-      c.addEventListener("pointercancel", () => { this.dragging = false; this._downHitId = null; });
-      c.addEventListener("lostpointercapture", () => { this.dragging = false; this._downHitId = null; });
+      };
+
+      c.addEventListener("pointerup", (e) => _releasePointer(e, true));
+      c.addEventListener("pointercancel", (e) => _releasePointer(e, false));
+      c.addEventListener("lostpointercapture", (e) => _releasePointer(e, false));
       c.addEventListener("pointerleave", () => {
-        if (!this.dragging) { this.pointer.x = -999; this.pointer.y = -999; }
+        if (!this.dragging && this._activePointers.size === 0) { this.pointer.x = -999; this.pointer.y = -999; }
       });
     }
 
@@ -716,8 +779,14 @@
 
       const caps = this.crews.filter((p) => !p.is_subagent);
       const par = caps.find((p) => p.id === c.parent_id) || caps[0];
+      const parId = par ? par.id : null;
       const pa = par && typeof par._angle === "number" ? par._angle : -Math.PI * 0.5;
-      const sibs = this.crews.filter((x) => x.is_subagent && x.parent_id === (par ? par.id : null));
+      // Include orphan subagents resolved onto the fallback captain so they fan out cleanly instead of stacking!
+      const sibs = this.crews.filter((x) => {
+        if (!x.is_subagent) return false;
+        const xp = caps.find((p) => p.id === x.parent_id) || caps[0];
+        return (xp ? xp.id : null) === parId;
+      });
       const sIdx = Math.max(0, sibs.indexOf(c));
       const sCount = Math.max(1, sibs.length);
       // Keep every subagent strictly inside its own parent's angular sector (<34% of neighbor captain gap)
@@ -824,7 +893,12 @@
       const rad = Math.hypot(pos.x, pos.z) || 1;
       const ux = pos.x / rad, uz = pos.z / rad;
       const tx = -uz, tz = ux;
-      const users = this.crews.filter((x) => x.zone === "working" && x.activity === kind && !this._getHuddleState(x));
+      const users = this.crews.filter((x) => {
+        if (x.zone !== "working" || x.activity !== kind) return false;
+        if (kind === "local_ai" && x.source === "local_ai") return false;
+        const hs = this._getHuddleState(x);
+        return !hs || hs.state !== "huddle";
+      });
       const idx = Math.max(0, users.indexOf(c));
       const spread = users.length > 1 ? (idx - (users.length - 1) * 0.5) * 0.68 : 0;
       const standDist = 0.96;
@@ -1627,8 +1701,10 @@
               }
             }
           } else if (activeLocalItems.length === 1 && c.source === "lmstudio") {
-            const brand0 = String(activeLocalItems[0].full_name || activeLocalItems[0].name || "").split(/\s*[·-]\s*/)[0].trim();
-            if (brand0 && !/^lm/i.test(brand0)) {
+            const a0 = activeLocalItems[0];
+            const isSameLm = (a0.id === "local-lmstudio" || a0.tool === "lmstudio");
+            const brand0 = String(a0.full_name || a0.name || "").split(/\s*[·-]\s*/)[0].trim();
+            if (!isSameLm && brand0 && !/^lm/i.test(brand0)) {
               localLabel = this.privacyMode === "minimal"
                 ? `${this._tr("stage.local_ai", "LOCAL AI")} (2)`
                 : trimLabel(`${brand0} + LM`, 18);

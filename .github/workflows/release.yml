@@ -37,7 +37,15 @@ jobs:
           m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pj)
           assert m and m.group(1) == v, f"pyproject.toml {m.group(1) if m else None} != __version__ {v}"
           vi = pathlib.Path("packaging/version_info.txt").read_text(encoding="utf-8")
-          assert f"ProductVersion', '{v}'" in vi, f"version_info.txt out of sync with {v}"
+          parts = [int(x) for x in v.split("-", 1)[0].split(".") if x.isdigit()]
+          while len(parts) < 4:
+              parts.append(0)
+          vt = f"({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]})"
+          fv = f"{parts[0]}.{parts[1]}.{parts[2]}.{parts[3]}"
+          assert f"filevers={vt}" in vi and f"prodvers={vt}" in vi, f"version_info.txt tuple mismatch for {v}"
+          assert f"FileVersion', '{fv}'" in vi and f"ProductVersion', '{v}'" in vi, f"version_info.txt string mismatch for {v} (expected FileVersion '{fv}')"
+          iss = pathlib.Path("packaging/IdleCrews.iss").read_text(encoding="utf-8")
+          assert f'#define AppVersion "{v}"' in iss, f"IdleCrews.iss AppVersion out of sync with {v}"
           print(v)
           '@ | python -
           if ($LASTEXITCODE -ne 0 -or -not $ver) { exit 1 }
@@ -66,14 +74,22 @@ jobs:
       - name: Build standalone Windows EXE, Portable ZIP & Inno Setup Installer
         run: python scripts/build_windows_exe.py --require-installer
 
-      - name: Smoke-test frozen IdleCrews.exe (headless server + HTTP check)
+      - name: Smoke-test frozen IdleCrews.exe (version, --uninstall-cleanup, overlay_win & HTTP server)
         run: |
           python -c "
           import json, os, subprocess, tempfile, time, urllib.request
+          exe = 'dist/IdleCrews/IdleCrews.exe'
           env = os.environ.copy()
           env['IDLECREWS_DATA_DIR'] = tempfile.mkdtemp(prefix='ic_exe_ci_')
+          env['IDLECREWS_NO_TRAY'] = '1'
+          r_ver = subprocess.run([exe, '--version'], env=env, capture_output=True, text=True, timeout=15)
+          assert r_ver.returncode == 0, f'--version rc={r_ver.returncode} err={r_ver.stderr}'
+          r_cln = subprocess.run([exe, '--uninstall-cleanup'], env=env, capture_output=True, text=True, timeout=15)
+          assert r_cln.returncode == 0, f'--uninstall-cleanup rc={r_cln.returncode} err={r_cln.stderr}'
+          r_ov = subprocess.run([exe, '--check-overlay-imports'], env=env, capture_output=True, text=True, timeout=15)
+          assert r_ov.returncode == 0, f'--check-overlay-imports rc={r_ov.returncode} err={r_ov.stderr}'
           proc = subprocess.Popen(
-              ['dist/IdleCrews/IdleCrews.exe', '--mode', 'demo', '--no-browser', '--port', '47841'],
+              [exe, '--mode', 'demo', '--no-browser', '--port', '47841'],
               env=env,
           )
           try:
@@ -136,6 +152,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: idlecrews-signed-artifacts
+          if-no-files-found: error
           path: signed_dist/*
 
   publish-github-release:
@@ -151,12 +168,52 @@ jobs:
           name: idlecrews-release-artifacts
           path: release_files
 
-      - name: Overlay signed Windows binaries when SignPath succeeded
+      - name: Download signed Windows artifacts when SignPath succeeded
         if: ${{ needs.sign-with-signpath.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: idlecrews-signed-artifacts
-          path: release_files
+          path: signed_incoming
+
+      - name: Extract & overlay signed Windows binaries (fail-closed if empty!)
+        if: ${{ needs.sign-with-signpath.result == 'success' }}
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p signed_extracted
+          portable_name="IdleCrews-v${REL_VER}-windows-portable.zip"
+          setup_name="IdleCrews-v${REL_VER}-windows-setup.exe"
+          got_portable=0
+          got_setup=0
+          while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            if [[ "$base" == "$portable_name" && -s "$f" ]]; then
+              cp -f "$f" "release_files/$portable_name"
+              got_portable=1
+            elif [[ "$base" == "$setup_name" && -s "$f" ]]; then
+              cp -f "$f" "release_files/$setup_name"
+              got_setup=1
+            elif [[ "$base" == *.zip && -s "$f" ]]; then
+              unzip -o "$f" -d signed_extracted
+            fi
+          done < <(find signed_incoming -type f -print0)
+          while IFS= read -r -d '' sf; do
+            b="$(basename "$sf")"
+            if [[ "$b" == "$portable_name" && -s "$sf" ]]; then
+              cp -f "$sf" "release_files/$portable_name"
+              got_portable=1
+            elif [[ "$b" == "$setup_name" && -s "$sf" ]]; then
+              cp -f "$sf" "release_files/$setup_name"
+              got_setup=1
+            fi
+          done < <(find signed_extracted -type f \( -name "$portable_name" -o -name "$setup_name" \) -print0)
+          if [ "$got_portable" -ne 1 ] || [ "$got_setup" -ne 1 ]; then
+            echo "ERROR: SignPath succeeded but missing non-empty signed binaries (portable=$got_portable setup=$got_setup)!" >&2
+            find signed_incoming signed_extracted -ls
+            exit 1
+          fi
+          echo "Verified BOTH signed Windows artifacts ($portable_name + $setup_name) overlaid cleanly before SHA256SUMS!"
 
       - name: Verify expected release assets & recompute SHA256SUMS.txt
         env:
@@ -171,8 +228,8 @@ jobs:
             "IdleCrews-v${REL_VER}-windows-setup.exe"
           )
           for f in "${expected[@]}"; do
-            if [ ! -f "$f" ]; then
-              echo "ERROR: Missing expected release asset: $f" >&2
+            if [ ! -s "$f" ]; then
+              echo "ERROR: Missing or empty expected release asset: $f" >&2
               ls -la
               exit 1
             fi

@@ -419,8 +419,10 @@
           subBits.push(locDet);
         }
       }
-      if (c.context_tokens) {
-        const k = c.context_tokens >= 1000000 ? `${(c.context_tokens / 1000000).toFixed(1)}M` : `${Math.round(c.context_tokens / 1000)}k`;
+      if (c.context_tokens > 0) {
+        const k = c.context_tokens >= 1000000
+          ? `${(c.context_tokens / 1000000).toFixed(1)}M`
+          : (c.context_tokens >= 1000 ? `${Math.round(c.context_tokens / 1000)}k` : `${Math.round(c.context_tokens)}`);
         subBits.push(`${this._tr("stage.ctx", "Ctx")} ${k}`);
       }
       const subLine = subBits.join(" · ") || (isReady ? this._tr("stage.hub_ready", "Ready at Center HUB") : actTag);
@@ -475,24 +477,34 @@
       ctx.fillText(subLine, -bw / 2 + 10 * fs, subY, bw - 20 * fs);
 
       if (!isReady) {
-        const bx = -bw / 2 + 10 * fs, by = -bh / 2 + (tallScript ? 47.5 : 43.5) * fs, barW = bw - 58 * fs, barH = 4.5 * fs;
+        const hasPct = c.progress_pct !== null && c.progress_pct !== undefined && c.progress_pct > 0.001;
+        let rightTxt = "";
+        if (hasPct) {
+          rightTxt = `${Math.round(c.progress_pct * 100)}%`;
+          ctx.font = `700 ${(8.5 * fs).toFixed(1)}px ui-monospace, monospace`;
+        } else {
+          const elSec = c.turn_started_at ? Math.max(0, Math.floor(Date.now() / 1000 - c.turn_started_at)) : 0;
+          const elTxt = fmtElapsed(elSec);
+          rightTxt = c.turn_steps > 0 ? `s${c.turn_steps}·${elTxt}` : elTxt;
+          ctx.font = `600 ${(8 * fs).toFixed(1)}px ui-monospace, monospace`;
+        }
+        const rightW = Math.ceil(ctx.measureText(rightTxt).width);
+        const bx = -bw / 2 + 10 * fs, by = -bh / 2 + (tallScript ? 47.5 : 43.5) * fs;
+        const barW = Math.max(16, bw - rightW - 28 * fs), barH = 4.5 * fs;
         ctx.fillStyle = this.isDark ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.22)";
-        ctx.beginPath(); ctx.roundRect(bx, by, Math.max(16, barW), barH, 2.2 * fs); ctx.fill();
-        if (c.progress_pct !== null && c.progress_pct !== undefined && c.progress_pct > 0.001) {
+        ctx.beginPath(); ctx.roundRect(bx, by, barW, barH, 2.2 * fs); ctx.fill();
+        if (hasPct) {
           ctx.fillStyle = col;
-          ctx.beginPath(); ctx.roundRect(bx, by, Math.max(4, barW * c.progress_pct), barH, 2.2 * fs); ctx.fill();
+          ctx.beginPath(); ctx.roundRect(bx, by, Math.max(4, barW * clamp(c.progress_pct, 0, 1)), barH, 2.2 * fs); ctx.fill();
           ctx.fillStyle = textCol;
           ctx.font = `700 ${(8.5 * fs).toFixed(1)}px ui-monospace, monospace`; ctx.textAlign = "right";
-          ctx.fillText(`${Math.round(c.progress_pct * 100)}%`, bw / 2 - 10 * fs, by + 2.5 * fs);
+          ctx.fillText(rightTxt, bw / 2 - 10 * fs, by + 2.5 * fs);
         } else {
           const pos = ((Math.sin(this.simTime * 3.2 + ci) + 1) * 0.5) * 0.65;
           ctx.fillStyle = col;
           ctx.beginPath(); ctx.roundRect(bx + barW * pos, by, barW * 0.35, barH, 2.2 * fs); ctx.fill();
-          const elSec = c.turn_started_at ? Math.max(0, Math.floor(Date.now() / 1000 - c.turn_started_at)) : 0;
-          const elTxt = fmtElapsed(elSec);
-          const stepLabel = c.turn_steps > 0 ? `s${c.turn_steps}·${elTxt}` : elTxt;
           ctx.fillStyle = this.isDark ? "#94a3b8" : "#475569"; ctx.font = `600 ${(8 * fs).toFixed(1)}px ui-monospace, monospace`; ctx.textAlign = "right";
-          ctx.fillText(stepLabel, bw / 2 - 10 * fs, by + 2.5 * fs);
+          ctx.fillText(rightTxt, bw / 2 - 10 * fs, by + 2.5 * fs);
         }
       }
       ctx.restore();

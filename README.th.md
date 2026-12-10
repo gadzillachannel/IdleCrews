@@ -20,7 +20,7 @@
 ## วิธีติดตั้งและเริ่มเล่นใน 3 ขั้นตอน
 
 ### 1. เลือกวิธีติดตั้งที่สะดวกที่สุด
-- **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin)*
+- **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin และเพิ่ม `IdleCrews.exe` เข้า User PATH อัตโนมัติ — ใช้งานเชื่อม Grok Build/Cursor และ Auto-Launch กับ Antigravity ได้ครบโดยไม่ต้องลง Python; มีเพียงฮุกเสริมความไว `claude_code_hook.py` ที่ใช้ Python แต่ปกติ Claude Code ถูกตรวจจับอัตโนมัติโดยไม่ต้องลงฮุกอยู่แล้ว)*
 - **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.9 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)
@@ -59,20 +59,20 @@
 
 ## วิธีเชื่อมต่อแอป AI เพิ่มเติม
 
-- **Antigravity / Claude Code / Codex CLI / ComfyUI / SD Forge / Ollama / LM Studio:** แค่เปิดใช้งานตามปกติ น้องๆ จะโผล่ขึ้นมาอัตโนมัติ (0 setup!) *(สำหรับ SD WebUI / Forge ให้ใส่ `--api` ใน `webui-user.bat` เพื่อดู `%` และจำนวน Step แบบเรียลไทม์)*
+- **Antigravity / Claude Code / ComfyUI / LM Studio** *(ทดสอบกับโปรแกรมจริงแล้วบน Windows)* และ **Codex CLI / SD Forge / Ollama / KoboldCPP / llama.cpp** *(โหมด beta — ผ่านการทดสอบอัตโนมัติตามสเปก API)*: แค่เปิดใช้งานตามปกติ น้องๆ จะโผล่ขึ้นมาอัตโนมัติ (0 setup!) *(สำหรับ SD WebUI / Forge ให้ใส่ `--api` ใน `webui-user.bat` เพื่อดู `%` และจำนวน Step แบบเรียลไทม์; สำหรับ `llama-server` ให้เปิดธง `--slots` เพื่อจับจังหวะตอนกำลังตอบ)*
 - **Grok Build (Cursor เดิม) — กดคลิกเดียวในแอป ไม่ต้องลง Python ก็ใช้ได้บน Windows `.exe`!:**
-  - คลิกขวาบนเวที → **`⚙️ เมนู`** → เปิดสวิตช์ **`⚡ เชื่อม Grok Build (Cursor)`** *(หรือกดในการ์ด `🔌 วิธีเชื่อมแอป AI` / รัน `IdleCrews.exe --install-cursor-hook` / `python examples/cursor_hook.py --install` — ใช้ไฟล์ `~/.cursor/hooks.json` เดียวกันทั้ง Grok Build และ Cursor)*
+  - กดปุ่ม **`⚙️ เมนู`** (ใช้ได้ทั้งใน Windows Overlay คลิกขวา และแถบด้านบนของ Browser Preview บน macOS/Linux) → เปิดสวิตช์ **`⚡ เชื่อม Grok Build (Cursor)`** *(หรือกดในการ์ด `🔌 วิธีเชื่อมแอป AI` / รัน `IdleCrews.exe --install-cursor-hook` หรือ `"%LOCALAPPDATA%\Programs\IdleCrews\IdleCrews.exe" --install-cursor-hook` / `python examples/cursor_hook.py --install` — ใช้ไฟล์ `~/.cursor/hooks.json` เดียวกันทั้ง Grok Build และ Cursor)*
 - **Claude Code Hook เสริมความไวแบบเรียลไทม์ (ไม่บังคับ — ปกติจับอัตโนมัติอยู่แล้ว):**
   ```bash
   python examples/claude_code_hook.py --install
   ```
-  *(ฮุกทั้งสองตัวเป็นแบบ Fail-Open: ต่อให้ย้ายหรือลบโฟลเดอร์ IdleCrews ในอนาคต ก็จะไม่ทำให้ Claude Code หรือ Grok Build / Cursor ค้างหรือพังเด็ดขาด)*
+  *(ฮุกทั้งสองตัวเป็นแบบ Fail-Open ระดับ Shell Wrapper: ต่อให้ย้ายหรือลบโฟลเดอร์ IdleCrews หรือลบ/อัปเกรด Python/venv ในอนาคต ก็จะคืนรหัสผ่าน `0` + allow JSON เสมอ ไม่ทำให้ Claude Code หรือ Grok Build / Cursor ค้างหรือพังเด็ดขาด)*
 
 ---
 
 ## ถ่ายคลิปลง TikTok / YouTube / สตรีมผ่าน OBS
 
-1. เปิด IdleCrews ทิ้งไว้ (`Start_Overlay.bat` หรือ `Start_Preview.bat`)
+1. เปิด IdleCrews ทิ้งไว้ (**IdleCrews** จาก Start Menu / `IdleCrews.exe`, `Start_Overlay.bat` หรือ `Start_Preview.bat` สำหรับ Source ZIP บน Windows, `Start_Mac.command` บน macOS หรือ `./Start_Linux.sh` บน Linux)
 2. ใน **OBS Studio** เพิ่ม Source แบบ **Browser**:
    - **URL:** `http://127.0.0.1:47821/?obs=1&fps=60&lang=th&theme=dark`
    - **ขนาด 16:9 (YouTube/Twitch):** `1280 × 720`
@@ -90,6 +90,6 @@
   - หากติดตั้งผ่าน **`IdleCrews-v*-windows-setup.exe`**: ถอนการติดตั้งได้จาก Windows **Settings → Installed Apps** (ตัวถอนการติดตั้งจะปิดโปรแกรม ลบฮุกเสริม และถามว่าจะลบ `%LOCALAPPDATA%\IdleCrews\` หรือไม่ให้อัตโนมัติ)
   - หากใช้แบบ Portable ZIP หรือ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
 - **รายละเอียดความปลอดภัย & Win32 API:** อ่านเพิ่มเติมได้ใน **[SECURITY.md](SECURITY.md)** และ **[CHANGELOG.md](CHANGELOG.md)**
-- **ลบโปรแกรม (macOS / Linux):** รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
+- **ลบโปรแกรม (macOS / Linux):** รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) และ `python3 src/idlecrews/sync_titles.py --uninstall-hook` (หากเคยเปิด Auto-Launch) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
 
 ลิขสิทธิ์โอเพนซอร์ส **GPL-3.0** — Copyright (c) 2026 **Gadzilla Channel**

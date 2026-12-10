@@ -28,7 +28,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Private",
         re.compile(
-            r"(passwords?|passwd|\bsecrets?\b|api[_\s-]?keys?|(?:api|auth|access|refresh|csrf|bearer|secret|session|discord)[_\s-]?tokens?\b|\bbearer\b|credentials?|\botp\b|\bpin\b|private[_\s-]?keys?|\.env\b|\bid_rsa\b|seed\s?phrase|\bwallets?\b|"
+            r"(passwords?|passwd|\bsecrets?\b|api[_\s-]?keys?|(?:api|auth|access|refresh|csrf|bearer|secret|session|discord)[_\s-]?tokens?\b|\bbearer\b|credentials?|\botp\b|\bpin\b|\bssn\b|social\s+security|confidential|\bnda\b|private[_\s-]?keys?|\.env\b|\bid_rsa\b|seed\s?phrase|\bwallets?\b|"
             r"รหัสผ่าน|บัตรประชาชน|เลขบัญชี|พาสเวิร์ด|ส่วนตัว|ความลับ|"
             r"パスワード|秘密鍵|暗証番号|個人情報|"
             r"密码|密钥|私密|身份证|银行卡号|"
@@ -61,7 +61,7 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
     (
         "Personal",
         re.compile(
-            r"(relationships?|girlfriends?|boyfriends?|breakups?|family\s?issues?|icloud|"
+            r"(relationships?|girlfriends?|boyfriends?|breakups?|family\s?issues?|resignations?|icloud|"
             r"แฟน|ความรัก|เลิกกัน|ครอบครัว|ชีวิตส่วนตัว|ระบาย|ท้อ|เหนื่อยใจ|"
             r"恋人|彼氏|彼女|別れ|家族問題|プライベート|"
             r"恋爱|分手|家庭矛盾|私人日记|情感|"
@@ -74,30 +74,36 @@ SENSITIVE_BUCKETS: List[tuple[str, re.Pattern[str]]] = [
 _CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
 EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 URL_RE = re.compile(
-    r"(?:https?|wss?|s3|gs|ssh|postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp|ftp|sftp)://\S+|www\.\S+",
+    r"(?:https?|wss?|file|s3|gs|ssh|postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp|ftp|sftp)://\S+|www\.\S+",
     re.IGNORECASE,
 )
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b")
 HOST_PORT_RE = re.compile(r"(?<![A-Za-z0-9.-])(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}):\d{2,5}\b", re.IGNORECASE)
+MODEL_HOST_PORT_RE = re.compile(
+    r"(?<![A-Za-z0-9.-])(?:localhost|[A-Za-z][A-Za-z0-9-]{1,62}(?:\.[A-Za-z0-9-]+)*):\d{2,5}\b",
+    re.IGNORECASE,
+)
 CARD_RE = re.compile(r"\b(?:\d{4}[\s-]){3}\d{4}\b")
+SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 THAI_ID_RE = re.compile(r"\b\d-\d{4}-\d{5}-\d{2}-\d\b")
 PHONE_RE = re.compile(r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\d{2,3}[\s.-])\d{3,4}[\s.-]\d{3,4}\b")
 LONG_NUM_RE = re.compile(r"\b\d{6,}\b")
+MODEL_LONG_NUM_RE = re.compile(r"\b\d{9,}\b")
 # Cross-platform filesystem path redactor:
 # - Windows drive paths (incl. spaces & extensions), Windows UNC paths, ~\ home paths
 # - macOS / Linux paths (incl. spaces & extensions, ~/ home paths)
 WIN_PATH_RE = re.compile(
     r"[A-Za-z]:[\\/](?:[^\\/\r\n\"'<>|?*]+[\\/])+[^\\/\r\n\"'<>|?*]+\.[A-Za-z0-9]{1,8}"
-    r"|[A-Za-z]:[\\/]Users[\\/][^\s\\/\r\n\"'<>|?*]+(?:\s+[A-Z][^\s\\/\r\n\"'<>|?*]+)?(?:[\\/][^\s\"'<>|?*]+)*"
+    r"|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/][^\s\\/\r\n\"'<>|?*]+(?:\s+[^\s\\/\r\n\"'<>|?*]+){0,3}(?:[\\/][^\s\"'<>|?*]+)*"
     r"|[A-Za-z]:[\\/](?:[^\\/\r\n\"'<>|?*]+[\\/])+[^\s\"'<>|?*]+"
     r"|[A-Za-z]:[\\/][^\s\"'<>|?*]+"
     r"|\\\\[^\s\\\"'<>|?*]+\\[^\s\\\"'<>|?*]+(?:\\[^\s\\\"'<>|?*]+)*"
     r"|~[\\/][^\s\"'<>|?*]+"
     r"|/Applications/[^/\r\n\"'<>|?*]+\.app(?:/[^\s\"'<>|?*]*)?"
-    r"|/(?:Users|home|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^/\r\n\"'<>|?*]+\.[A-Za-z0-9]{1,8}"
-    r"|/(?:Users|home)/[^\s/\r\n\"'<>|?*]+(?:\s+[^\s/\r\n\"'<>|?*]+)?(?:/[^\s\"'<>|?*]+)*"
-    r"|/(?:Users|home|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^\s\"'<>|?*]+"
-    r"|/(?:Users|home|Volumes|private|Library|var|etc|opt|tmp|mnt|srv)/[^\s\"'<>|?*]+"
+    r"|/(?:Users|home|root|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^/\r\n\"'<>|?*]+\.[A-Za-z0-9]{1,8}"
+    r"|/(?:Users|home|root)/[^\s/\r\n\"'<>|?*]+(?:\s+[^\s/\r\n\"'<>|?*]+){0,3}(?:/[^\s\"'<>|?*]+)*"
+    r"|/(?:Users|home|root|Volumes|private|Library|Applications|var|etc|opt|tmp|mnt|srv)(?:/[^/\r\n\"'<>|?*]+)+/[^\s\"'<>|?*]+"
+    r"|/(?:Users|home|root|Volumes|private|Library|var|etc|opt|tmp|mnt|srv)/[^\s\"'<>|?*]+"
 )
 HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{20,}\b")
 API_SECRET_RE = re.compile(
@@ -326,12 +332,21 @@ class PrivacyFilter:
         if (
             ("@" in bounded and EMAIL_RE.search(bounded))
             or CARD_RE.search(bounded)
+            or SSN_RE.search(bounded)
             or THAI_ID_RE.search(bounded)
             or HEX_SECRET_RE.search(bounded)
             or API_SECRET_RE.search(bounded)
         ):
             return "Private"
         return None
+
+    def is_sensitive_text(self, text: str) -> bool:
+        """Check full text (up to 4096 chars) for sensitive buckets/PII before adapters truncate titles."""
+        if not text:
+            return False
+        with self._lock:
+            self.reload_if_changed()
+            return self._match_sensitive_bucket(text) is not None
 
     def sanitize_project(self, raw_project: str) -> str:
         with self._lock:
@@ -370,6 +385,7 @@ class PrivacyFilter:
         if ":" in s:
             s = HOST_PORT_RE.sub("", s)
         s = CARD_RE.sub("", s)
+        s = SSN_RE.sub("", s)
         s = THAI_ID_RE.sub("", s)
         s = PHONE_RE.sub("", s)
         s = API_SECRET_RE.sub("", s)
@@ -527,6 +543,14 @@ class PrivacyFilter:
             cleaned = URL_RE.sub("[url]", cleaned)
             if "@" in cleaned:
                 cleaned = EMAIL_RE.sub("[redacted]", cleaned)
+            cleaned = IPV4_RE.sub("[ip]", cleaned)
+            if ":" in cleaned:
+                cleaned = MODEL_HOST_PORT_RE.sub("[host]", cleaned)
+            cleaned = CARD_RE.sub("[redacted]", cleaned)
+            cleaned = SSN_RE.sub("[redacted]", cleaned)
+            cleaned = THAI_ID_RE.sub("[redacted]", cleaned)
+            cleaned = PHONE_RE.sub("[redacted]", cleaned)
+            cleaned = MODEL_LONG_NUM_RE.sub("[redacted]", cleaned)
             cleaned = WIN_PATH_RE.sub("[path]", cleaned)
             if self.mode == "safe":
                 if self._match_sensitive_bucket(cleaned):
@@ -557,8 +581,9 @@ class PrivacyFilter:
                 cleaned = EMAIL_RE.sub("[redacted]", cleaned)
             cleaned = IPV4_RE.sub("[ip]", cleaned)
             if ":" in cleaned:
-                cleaned = HOST_PORT_RE.sub("[host]", cleaned)
+                cleaned = MODEL_HOST_PORT_RE.sub("[host]", cleaned)
             cleaned = CARD_RE.sub("[redacted]", cleaned)
+            cleaned = SSN_RE.sub("[redacted]", cleaned)
             cleaned = THAI_ID_RE.sub("[redacted]", cleaned)
             cleaned = PHONE_RE.sub("[redacted]", cleaned)
             cleaned = LONG_NUM_RE.sub("[redacted]", cleaned)

@@ -79,7 +79,7 @@ Decoupling **collection**, **state/privacy**, and **rendering** keeps core web p
 
 ## 4. Security & Storage Boundaries
 
-- **Network:** Strictly binds `127.0.0.1` by default (non-loopback requires explicit `--allow-lan`), enforces loopback `Host` header validation on GET/POST (anti-DNS-Rebinding), validates `Origin`/`Referer`/`Sec-Fetch-Site` + `Content-Type: application/json` on mutating POSTs, restricts `/api/privacy`, `/api/rename`, and `/api/overlay/*` strictly to loopback clients, validates per-launch cryptographic `_overlay_token` (`secrets.compare_digest`), and sets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, and `X-Content-Type-Options: nosniff`.
+- **Network:** Strictly binds `127.0.0.1` by default (non-loopback requires explicit `--allow-lan`), enforces loopback `Host` header validation on GET/POST (anti-DNS-Rebinding), validates `Origin`/`Referer`/`Sec-Fetch-Site` + `Content-Type: application/json` on mutating POSTs, restricts `/api/privacy`, `/api/rename`, `/api/hooks/cursor`, and `/api/overlay/*` strictly to loopback clients, validates per-launch cryptographic `_overlay_token` (`secrets.compare_digest`), and sets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, and `X-Content-Type-Options: nosniff`.
 - **Storage (`src/idlecrews/paths.py`):** Stores config, logs, and browser profiles in OS-native user data directories (`%LOCALAPPDATA%\IdleCrews`, `~/Library/Application Support/IdleCrews`, `~/.local/share/idlecrews`) with portable fallback when pre-existing `config/*.json` resides beside the app.
 
 ---
@@ -108,7 +108,9 @@ IdleCrews/
 │   └── webhook_examples.sh        # macOS/Linux curl webhook examples
 ├── tests/                         # Zero-dep unittest suite (security, privacy, adapters, hooks)
 ├── scripts/
-│   └── build_release_zip.py       # Clean allowlisted release ZIP packager + leak scanner
+│   ├── build_release_zip.py       # Clean allowlisted release ZIP packager + leak scanner
+│   ├── build_windows_exe.py       # Standalone Windows EXE, Portable ZIP & Inno Setup builder
+│   └── build_web_demo.py          # Zero-backend static Web Demo bundle builder
 ├── src/idlecrews/
 │   ├── __init__.py
 │   ├── __main__.py                # CLI entrypoint (`python -m idlecrews`)

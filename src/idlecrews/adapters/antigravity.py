@@ -426,14 +426,21 @@ class AntigravityAdapter(AgentAdapter):
             self._db_has_parent_cols.pop(root_key, None)
             return {}
         wal_path = app_root / "conversation_summaries.db-wal"
+        shm_path = app_root / "conversation_summaries.db-shm"
+        wal_exists = wal_path.exists()
         try:
             wal_st = wal_path.stat()
-            wal_mtime, wal_size = wal_st.st_mtime, wal_st.st_size
+            wal_mtime, wal_size = wal_st.st_mtime_ns, wal_st.st_size
         except OSError:
-            wal_mtime, wal_size = 0.0, 0
+            wal_mtime, wal_size = 0, 0
+        try:
+            shm_st = shm_path.stat()
+            shm_mtime = shm_st.st_mtime_ns
+        except OSError:
+            shm_mtime = 0
 
         sorted_cids = tuple(sorted(set(cids)))
-        sig = (db_st.st_mtime, db_st.st_size, wal_mtime, wal_size, sorted_cids)
+        sig = (db_st.st_mtime_ns, db_st.st_size, wal_mtime, wal_size, shm_mtime, sorted_cids)
         if self._db_summary_sig.get(root_key) == sig:
             return self._db_summary_cache.get(root_key, {})
 
@@ -472,7 +479,7 @@ class AntigravityAdapter(AgentAdapter):
             try:
                 rows = _query_uri(f"{base_uri}?mode=ro")
             except sqlite3.OperationalError:
-                if wal_size == 0:
+                if not wal_exists:
                     rows = _query_uri(f"{base_uri}?mode=ro&immutable=1")
                 else:
                     raise
@@ -1413,6 +1420,8 @@ class AntigravityAdapter(AgentAdapter):
                 if sub_matches:
                     for m in sub_matches:
                         child_id = m.group(1)
+                        if child_id == track.session_id:
+                            continue
                         role_label, type_name = (
                             track.pending_subagent_queue.pop(0)
                             if track.pending_subagent_queue
@@ -1437,7 +1446,12 @@ class AntigravityAdapter(AgentAdapter):
                             )
                 elif has_pending_swarm:
                     track.pending_subagent_queue.pop(0)
-            if track.zone != "ready":
+            if track.zone == "ready" and track.activity == "waiting":
+                # User answered ask_question -> resume working immediately instead of staying stuck in waiting!
+                track.zone = "working"
+                track.activity = "thinking"
+                track.raw_detail = "Synthesizing result"
+            elif track.zone != "ready":
                 track.zone = "working"
                 # Keep concrete tool activity visible briefly (~6.5s) so Local AI / Gen Art / Web halos are clearly visible!
                 if not track.consulting_peer_id and (now - track.last_tool_at) > 6.5:
@@ -1483,7 +1497,7 @@ class AntigravityAdapter(AgentAdapter):
                 track.turn_started_at = now if is_live_ev else ev_ts
                 return
             if sender_id and UUID_RE.match(sender_id) and sender_id != track.session_id:
-                track.active_subagents.pop(sender_id, None)
+                was_active_sub = track.active_subagents.pop(sender_id, None) is not None
                 await_ts = track.awaiting_peers.get(sender_id)
                 recent_sent_ts = track.recent_sent_peers.get(sender_id)
                 is_reply_to_us = (
@@ -1505,7 +1519,11 @@ class AntigravityAdapter(AgentAdapter):
                     track.turn_started_at = now if is_live_ev else ev_ts
                 else:
                     # Incoming question from another session (or report from subagent) -> WAKE UP even if ready!
-                    is_child = sender_id in self._child_meta and self._child_meta[sender_id][0] == track.session_id
+                    is_child = (
+                        (sender_id in self._child_meta and self._child_meta[sender_id][0] == track.session_id)
+                        or was_active_sub
+                        or (sender_id in self._tracks and self._tracks[sender_id].parent_id == track.session_id)
+                    )
                     track.zone = "working"
                     track.activity = "thinking"
                     track.turn_text_finished = False
@@ -1750,6 +1768,12 @@ class AntigravityAdapter(AgentAdapter):
                     track.consulting_peer_id = None
                     track.consulting_since = 0.0
                 track.awaiting_peers.pop(parent_id, None)
+                parent_tr = self._tracks.get(parent_id)
+                if parent_tr is not None:
+                    if parent_tr.answering_peer_id == cid:
+                        parent_tr.answering_peer_id = None
+                        parent_tr.answering_since = 0.0
+                    parent_tr.recent_incoming_senders.pop(cid, None)
                 # Only mark ready when subagent actually sent send_message to its parent (NEVER on read_file!)
                 if (
                     track.zone == "working"
@@ -2322,7 +2346,7 @@ class AntigravityAdapter(AgentAdapter):
         # while ALWAYS keeping at least `min_keep_ready` (2) most-recent resting companions so stage never looks deserted!
         if self.idle_retire_seconds > 0:
             ready_caps = sorted(
-                (c for c in crews if not c.is_subagent and c.zone == "ready"),
+                (c for c in crews if not c.is_subagent and c.zone == "ready" and c.activity != "waiting"),
                 key=lambda c: c.updated_at,
                 reverse=True,
             )

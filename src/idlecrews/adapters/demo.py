@@ -454,6 +454,7 @@ class DemoAdapter(AgentAdapter):
                 c.id, c.name, project=c.project, is_subagent=c.is_subagent, role=c.role, expanded=True
             )
             copy.detail = self.privacy.sanitize_detail(c.activity, c.detail, allow_demo=True)
+            copy.model = self.privacy.sanitize_model(c.model)
             out.append(copy)
 
         out.sort(key=lambda c: (c.is_subagent, c.project or "zzz", c.id))

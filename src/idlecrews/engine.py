@@ -52,6 +52,7 @@ class WorldEngine:
         self.theme: str = "auto"
         self.preferred_mode: Optional[str] = None
         self._last_source_counts: Dict[str, int] = {}
+        self._minimal_id_rev: Dict[str, str] = {}
         self._load_style()
         if self._respect_saved_mode and self.preferred_mode in ("live", "demo"):
             self.mode = self.preferred_mode  # type: ignore[assignment]
@@ -212,10 +213,12 @@ class WorldEngine:
 
     def ingest_event(self, data: dict) -> dict:
         res = self.webhook_adapter.ingest_event(data)
-        # Never silently swallow real webhook events when user left Studio in Demo Mode!
+        # Never silently swallow real webhook events when user left Studio in Demo Mode
+        # (but do NOT wake Demo Mode on remove or retire_children_of cleanup calls!)
         if (
             res.get("ok") is True
             and not res.get("removed")
+            and "retired_children" not in res
             and self.mode == "demo"
             and data.get("keep_mode") is not True
         ):
@@ -285,7 +288,8 @@ class WorldEngine:
         self.privacy.set_mode(mode)
 
     def rename_session(self, session_id: str, alias: str) -> None:
-        self.privacy.set_session_alias(session_id, alias)
+        real_sid = getattr(self, "_minimal_id_rev", {}).get(session_id, session_id)
+        self.privacy.set_session_alias(real_sid, alias)
 
     def update_ui_metrics(self, draw_ms: float, fps: float, prims: int) -> None:
         self.telemetry.update_ui_metrics(draw_ms=draw_ms, fps=fps, prims=prims)
@@ -327,13 +331,19 @@ class WorldEngine:
                 existing = merged_by_id.get(c.id)
                 if existing is not None:
                     # Merge: keep richer transcript tokens/model/progress/counters/title if webhook has defaults,
-                    # while letting fresher hook win status — and never override a decayed native ready state with stale working!
+                    # while letting fresher hook win status — and never override a decayed native ready state with stale working,
+                    # nor let an older/decayed webhook ready state clobber a freshly working native session!
                     stale_wh_override = (
                         existing.zone == "ready"
                         and c.zone == "working"
-                        and (wall_now - c.updated_at) > 300.0
+                        and ((wall_now - c.updated_at) > 60.0 or c.updated_at <= existing.updated_at + 1.0)
                     )
-                    if c.updated_at >= existing.updated_at and not stale_wh_override:
+                    stale_ready_clobber = (
+                        existing.zone != "ready"
+                        and c.zone == "ready"
+                        and c.updated_at <= existing.updated_at
+                    )
+                    if c.updated_at >= existing.updated_at and not stale_wh_override and not stale_ready_clobber:
                         if not c.context_tokens and existing.context_tokens:
                             c.context_tokens = existing.context_tokens
                         if not c.total_input_tokens and existing.total_input_tokens:
@@ -392,6 +402,80 @@ class WorldEngine:
         if len(self._pulses) > 48:
             self._pulses = self._pulses[-48:]
 
+        if self.privacy.mode == "minimal":
+            # Strip ALL raw caller/peer/parent IDs, runtimes, tools, and vendor sources over /api/state & /api/stream in Minimal mode
+            id_map: Dict[str, str] = {}
+            rev_map: Dict[str, str] = {}
+            pulse_id_map: Dict[str, str] = {}
+            with self.privacy._lock:
+                def _anon_id(raw_id: str) -> str:
+                    if not raw_id:
+                        return ""
+                    if raw_id not in id_map:
+                        id_map[raw_id] = f"crew-{self.privacy._slot_for_session(raw_id)}"
+                    return id_map[raw_id]
+
+                for c in crews:
+                    anon = _anon_id(c.id)
+                    rev_map[anon] = c.id
+                    if c.parent_id:
+                        _anon_id(c.parent_id)
+                    if c.consulting_peer_id:
+                        _anon_id(c.consulting_peer_id)
+                    if c.answering_peer_id:
+                        _anon_id(c.answering_peer_id)
+                for p in self._pulses:
+                    if p.id and p.id not in pulse_id_map:
+                        pulse_id_map[p.id] = f"p-{self.privacy._slot_for_session('pulse:' + p.id)}"
+                    if p.from_id:
+                        _anon_id(p.from_id)
+                    if p.to_id and p.to_id != "ARCHIVE":
+                        _anon_id(p.to_id)
+            self._minimal_id_rev = rev_map
+            san_crews = []
+            san_src_counts: Dict[str, int] = {}
+            for c in crews:
+                mc = type(c)(**c.to_dict())
+                mc.id = id_map[c.id]
+                if mc.parent_id:
+                    mc.parent_id = id_map[mc.parent_id]
+                if mc.consulting_peer_id:
+                    mc.consulting_peer_id = id_map[mc.consulting_peer_id]
+                if mc.answering_peer_id:
+                    mc.answering_peer_id = id_map[mc.answering_peer_id]
+                is_local = c.source == "local_ai"
+                mc.source = "local_ai" if is_local else "agent"
+                mc.tool = "local_ai" if is_local else "agent"
+                mc.role = "subagent" if mc.is_subagent else "captain"
+                mc.model = ""
+                san_src_counts[mc.source] = san_src_counts.get(mc.source, 0) + 1
+                san_crews.append(mc)
+            crews = san_crews
+            if self.mode == "demo":
+                effective_source = "demo"
+            elif len(san_src_counts) == 1:
+                effective_source = next(iter(san_src_counts.keys()))
+            elif len(san_src_counts) > 1:
+                effective_source = "multi"
+            else:
+                effective_source = "live"
+            san_pulses = []
+            for p in self._pulses:
+                np = type(p)(
+                    id=pulse_id_map.get(p.id, "p-0"),
+                    from_id=(id_map[p.from_id] if p.from_id else ""),
+                    to_id=("ARCHIVE" if p.to_id == "ARCHIVE" else (id_map[p.to_id] if p.to_id else "")),
+                    kind=p.kind,
+                    label=("Past Log" if p.to_id == "ARCHIVE" else ("handoff" if p.kind in ("ask_live", "message") else p.kind)),
+                    created_at=p.created_at,
+                    ttl=p.ttl,
+                )
+                san_pulses.append(np)
+            out_pulses = san_pulses
+        else:
+            self._minimal_id_rev.clear()
+            out_pulses = list(self._pulses)
+
         active_count = sum(1 for c in crews if c.zone == "working")
         subagent_count = sum(1 for c in crews if c.is_subagent)
         tele = self.telemetry.sample(crews=crews, poll_ms=poll_ms, mode=self.mode, now=now_arg)
@@ -403,7 +487,7 @@ class WorldEngine:
             mode=self.mode,
             timestamp=wall_now,
             crews=crews,
-            pulses=list(self._pulses),
+            pulses=out_pulses,
             stats={
                 "total": len(crews),
                 "active": active_count,

@@ -683,7 +683,7 @@
         const pRugMid = this.project(0, 0.012, rugCenterZ);
         const pBadge = this.project(0, 0.025, Math.min(this.floorR - 0.24, rugCenterZ + rZ * 0.96));
         list.push({
-          depth: pRugMid.depth + 2.35,
+          depth: pRugMid.depth + 8.0,
           draw: () => {
             ctx.save();
             ctx.globalAlpha = zoneRev;
