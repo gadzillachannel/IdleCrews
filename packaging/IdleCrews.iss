@@ -62,16 +62,21 @@ Filename: "{app}\{#AppExeName}"; Parameters: "--uninstall-cleanup"; Flags: runhi
 procedure StopRunningIdleCrews();
 var
   ResultCode: Integer;
+  PsExe: String;
 begin
-  // Ask any running IdleCrews instance (ports 47821-47829) to shut down cleanly and release orphaned edge_profile Edge procs
-  Exec(
-    'powershell.exe',
-    '-NoProfile -WindowStyle Hidden -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect(''127.0.0.1'', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri (''http://127.0.0.1:'' + $p + ''/api/overlay/shutdown'') -Method Post -Body ''{}'' -ContentType ''application/json'' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1500 }; Get-CimInstance Win32_Process -Filter \"Name=''msedge.exe'' OR Name=''chrome.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -match ''IdleCrews[\\/]+edge_profile'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+  // Ask any running IdleCrews instance (ports 47821-47829) to shut down cleanly and release orphaned edge_profile Edge procs + leftover IdleCrews.exe
+  PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if not Exec(
+    PsExe,
+    '-NoProfile -WindowStyle Hidden -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect(''127.0.0.1'', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri (''http://127.0.0.1:'' + $p + ''/api/overlay/shutdown'') -Method Post -Body ''{}'' -ContentType ''application/json'' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1500 }; $ip = Get-Process -Name IdleCrews -ErrorAction SilentlyContinue; if ($ip) { $ip | Stop-Process -Force -ErrorAction SilentlyContinue; $ip | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }; $bp = @(Get-CimInstance Win32_Process -Filter \"Name=''msedge.exe'' OR Name=''chrome.exe'' OR Name=''brave.exe''\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -match ''IdleCrews[\\/]+edge_profile'' }); if ($bp.Count -gt 0) { $bp | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 350 }"',
     '',
     SW_HIDE,
     ewWaitUntilTerminated,
     ResultCode
-  );
+  ) then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM IdleCrews.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

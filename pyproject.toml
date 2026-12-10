@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [
   { name = "Gadzilla Channel" },
 ]
-keywords = ["ai", "agents", "desktop-companion", "overlay", "claude-code", "cursor", "comfyui", "ollama", "obs"]
+keywords = ["ai", "agents", "desktop-companion", "overlay", "claude-code", "cursor", "grok-build", "comfyui", "ollama", "obs"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Win32 (MS Windows)",

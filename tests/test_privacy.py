@@ -79,6 +79,15 @@ class PrivacyTests(unittest.TestCase):
         pf = self._make_pf("minimal")
         self.assertEqual(pf.sanitize_session_name("sess-1", "SecretClientRepo"), "Crew #1")
         self.assertEqual(pf.sanitize_project("SecretClientRepo"), "Project A")
+        self.assertEqual(pf.sanitize_model("google/gemma-4-e4b"), "")
+
+    def test_sanitize_model_redacts_sensitive_underscore_words_and_emails(self) -> None:
+        pf = self._make_pf("safe")
+        self.assertEqual(pf.sanitize_model("google/gemma-4-e4b"), "google/gemma-4-e4b")
+        self.assertEqual(pf.sanitize_model("claude-sonnet-4-6"), "claude-sonnet-4-6")
+        self.assertEqual(pf.sanitize_model("my_secret_lora"), "Local Model")
+        self.assertEqual(pf.sanitize_model("client_tax_model"), "Local Model")
+        self.assertNotIn("user@corp.com", pf.sanitize_model("user@corp.com-model"))
 
 
 if __name__ == "__main__":

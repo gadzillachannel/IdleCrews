@@ -56,13 +56,60 @@ class WebhookAdapter(AgentAdapter):
 
     name = "webhook"
 
-    def __init__(self, privacy: Optional[PrivacyFilter] = None, default_ttl: float = 900.0, ready_ttl: float = 3600.0) -> None:
+    def __init__(
+        self,
+        privacy: Optional[PrivacyFilter] = None,
+        default_ttl: float = 900.0,
+        ready_ttl: float = 3600.0,
+        working_idle_decay_seconds: float = 360.0,
+        subagent_retire_seconds: float = 25.0,
+    ) -> None:
         self.privacy = privacy or PrivacyFilter()
         self.default_ttl = default_ttl
         self.ready_ttl = ready_ttl
+        self.working_idle_decay_seconds = working_idle_decay_seconds
+        self.subagent_retire_seconds = subagent_retire_seconds
         self._entries: Dict[str, _PushEntry] = {}
+        self._removed_at: Dict[str, float] = {}
         self._pending_pulses: List[CommPulse] = []
         self._pulse_seq = 0
+        self._cursor_proc_seen: bool = False
+        self._cursor_proc_miss: int = 0
+        self._last_cursor_proc_check: float = 0.0
+
+    @staticmethod
+    def _is_cursor_process_running() -> Optional[bool]:
+        """Return True/False if psutil can inspect processes, or None if unavailable."""
+        try:
+            import psutil  # type: ignore
+
+            for p in psutil.process_iter(["name"]):
+                nm = (p.info.get("name") or "").lower()
+                if nm in ("cursor.exe", "cursor", "grok build.exe", "grokbuild.exe", "grok build", "grok-build"):
+                    return True
+            return False
+        except Exception:
+            return None
+
+    def is_recently_removed(self, cid: str, member_updated_at: float, now: Optional[float] = None) -> bool:
+        rem_ts = self._removed_at.get(cid)
+        if rem_ts is None:
+            return False
+        cur_now = now if now is not None else time.time()
+        if (cur_now - rem_ts) > 600.0:
+            self._removed_at.pop(cid, None)
+            return False
+        # Suppress stale native transcript resurrection until the file gets a newer event than the remove hook!
+        return member_updated_at <= (rem_ts + 2.0)
+
+    def _retire_children(self, parent_cid: str, now: float) -> int:
+        removed = 0
+        for child_id, ent in list(self._entries.items()):
+            if ent.member.is_subagent and ent.member.parent_id == parent_cid:
+                del self._entries[child_id]
+                self._removed_at[child_id] = now
+                removed += 1
+        return removed
 
     def _next_pulse_id(self) -> str:
         self._pulse_seq += 1
@@ -76,13 +123,29 @@ class WebhookAdapter(AgentAdapter):
         custom_now = now is not None
         now = now if custom_now else time.time()
         mono = time.monotonic()
+        retire_parent = str(data.get("retire_children_of") or "").strip()[:96]
+        if retire_parent:
+            n_ret = self._retire_children(retire_parent, now)
+            return {"ok": True, "retired_children": n_ret}
+
         cid = str(data.get("id") or data.get("session_id") or "").strip()[:96]
         if not cid:
             return {"ok": False, "error": "missing id"}
 
         if data.get("remove") is True:
             self._entries.pop(cid, None)
+            self._removed_at[cid] = now
+            self._retire_children(cid, now)
+            extra_rem = data.get("also_remove")
+            if isinstance(extra_rem, list):
+                for xid in extra_rem[:8]:
+                    xs = str(xid or "").strip()[:96]
+                    if xs:
+                        self._entries.pop(xs, None)
+                        self._removed_at[xs] = now
             return {"ok": True, "removed": cid}
+
+        self._removed_at.pop(cid, None)
 
         prev = self._entries.get(cid)
         act_raw = str(data.get("activity") or (prev.member.activity if prev else "terminal"))
@@ -132,7 +195,15 @@ class WebhookAdapter(AgentAdapter):
             except (TypeError, ValueError, OverflowError):
                 pct = None
 
-        base_ttl = self.ready_ttl if (zone == "ready" and not is_sub) else self.default_ttl
+        if zone == "ready" and not is_sub:
+            # Parent finished turn -> cleanly retire any orphaned child subagents of this parent
+            self._retire_children(cid, now)
+
+        base_ttl = (
+            self.subagent_retire_seconds
+            if (zone == "ready" and is_sub)
+            else (self.ready_ttl if (zone == "ready" and not is_sub) else self.default_ttl)
+        )
         try:
             f_ttl = float(data.get("ttl") or base_ttl)
             ttl = f_ttl if math.isfinite(f_ttl) else base_ttl
@@ -231,13 +302,66 @@ class WebhookAdapter(AgentAdapter):
         for k in expired:
             del self._entries[k]
 
+        if self._removed_at:
+            for rk, rts in list(self._removed_at.items()):
+                if (now - rts) > 600.0:
+                    del self._removed_at[rk]
+            if len(self._removed_at) > 256:
+                oldest = sorted(self._removed_at.items(), key=lambda kv: kv[1])[: len(self._removed_at) - 256]
+                for rk, _ in oldest:
+                    self._removed_at.pop(rk, None)
+
         pulses = list(self._pending_pulses)
         self._pending_pulses.clear()
 
+        # Auto-retire leftover Cursor / Grok Build crews ~8s after the desktop app exits
+        # (ONLY if a Cursor process was previously observed running — never interferes with unit tests!)
+        if not custom_now and any(e.member.source == "cursor" for e in self._entries.values()):
+            if (mono - self._last_cursor_proc_check) >= 4.0:
+                self._last_cursor_proc_check = mono
+                alive = self._is_cursor_process_running()
+                if alive is True:
+                    self._cursor_proc_seen = True
+                    self._cursor_proc_miss = 0
+                elif alive is False and self._cursor_proc_seen:
+                    self._cursor_proc_miss += 1
+                    if self._cursor_proc_miss >= 2:
+                        for ck in [k for k, e in self._entries.items() if e.member.source == "cursor"]:
+                            del self._entries[ck]
+                        self._cursor_proc_seen = False
+                        self._cursor_proc_miss = 0
+
         crews: List[CrewMember] = []
-        for entry in self._entries.values():
+        for cid_k, entry in list(self._entries.items()):
             if entry.member.zone == "briefing" and (now - entry.member.last_user_input_at) >= 2.2:
                 entry.member.zone = "working"
+            eff_decay = (
+                90.0
+                if (
+                    entry.member.source == "cursor"
+                    and entry.member.activity == "thinking"
+                    and entry.member.turn_steps <= 1
+                )
+                else self.working_idle_decay_seconds
+            )
+            if (
+                entry.member.zone == "working"
+                and (now - entry.member.updated_at) > eff_decay
+            ):
+                entry.member.zone = "ready"
+                entry.member.activity = "idle"
+                entry.raw_detail = "Ready at hub"
+                entry.member.updated_at = now
+                if entry.member.is_subagent:
+                    entry.expires_at = min(entry.expires_at, now + self.subagent_retire_seconds)
+                    entry.expires_mono = min(entry.expires_mono, mono + self.subagent_retire_seconds)
+            if (
+                entry.member.is_subagent
+                and entry.member.zone == "ready"
+                and (now - entry.member.updated_at) > self.subagent_retire_seconds
+            ):
+                del self._entries[cid_k]
+                continue
             m = CrewMember(**entry.member.to_dict())
             m.project = self.privacy.sanitize_project(entry.raw_project)
             m.name = self.privacy.sanitize_session_name(
@@ -247,6 +371,7 @@ class WebhookAdapter(AgentAdapter):
                 m.id, entry.raw_name, project=entry.raw_project, is_subagent=m.is_subagent, role=m.role, expanded=True
             )
             m.detail = self.privacy.sanitize_detail(m.activity, entry.raw_detail)
+            m.model = self.privacy.sanitize_model(m.model)
             crews.append(m)
 
         return crews, pulses

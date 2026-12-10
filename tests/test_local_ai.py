@@ -227,6 +227,173 @@ class LocalAIAdapterTests(unittest.TestCase):
         self.assertEqual(crews[0].zone, "ready")
         self.assertTrue(seen_max_bytes and seen_max_bytes[0] >= 4_000_000)
 
+    def test_lmstudio_v04_api_v1_models_standby_and_loaded(self) -> None:
+        adapter = self._make_adapter()
+
+        # 1) LM Studio 0.4+ with 0 loaded_instances (even when models exist on disk) -> MUST be standby (ready)!
+        def fake_idle(url: str, timeout: float = 0.5, max_bytes: int = 524288):
+            if url == "http://127.0.0.1:1234/api/v1/models":
+                return {"models": [{"key": "qwen2.5-coder-7b", "loaded_instances": []}]}
+            if url == "http://127.0.0.1:1234/v1/models":
+                return {"data": [{"id": "qwen2.5-coder-7b"}]}
+            return None
+
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_idle):
+            adapter._probe_worker_thread({1234}, now=1000.0)
+            adapter._last_check_at = 1000.0
+            crews_idle, _ = adapter.poll(now=1000.5)
+        self.assertEqual(len(crews_idle), 1)
+        self.assertEqual(crews_idle[0].project, "LM Studio")
+        self.assertEqual(crews_idle[0].zone, "ready")
+
+        # 2) Model loaded in loaded_instances -> working!
+        def fake_loaded(url: str, timeout: float = 0.5, max_bytes: int = 524288):
+            if url == "http://127.0.0.1:1234/api/v1/models":
+                return {"models": [{"key": "qwen2.5-coder-7b", "loaded_instances": [{"id": "inst-1"}]}]}
+            return None
+
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_loaded):
+            adapter._probe_worker_thread({1234}, now=1005.0)
+            adapter._last_check_at = 1005.0
+            crews_busy, _ = adapter.poll(now=1005.5)
+        self.assertEqual(len(crews_busy), 1)
+        self.assertEqual(crews_busy[0].zone, "working")
+        self.assertIn("qwen", crews_busy[0].name.lower())
+
+    def test_llamacpp_and_koboldcpp_idle_vs_active(self) -> None:
+        adapter = self._make_adapter()
+
+        def fake_idle(url: str, timeout: float = 0.5, max_bytes: int = 524288):
+            if url == "http://127.0.0.1:8080/props":
+                return {"model_path": "qwen2.5-3b.gguf", "default_generation_settings": {}}
+            if url == "http://127.0.0.1:8080/slots":
+                return [{"id": 0, "is_processing": False, "state": 0}]
+            if url == "http://127.0.0.1:5001/api/v1/model":
+                return {"result": "koboldcpp/mistral-7b.gguf"}
+            if url == "http://127.0.0.1:5001/api/extra/generate/check":
+                return {"results": [{"text": ""}]}
+            return None
+
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_idle):
+            adapter._probe_worker_thread({8080, 5001}, now=1000.0)
+            adapter._last_check_at = 1000.0
+            crews_idle, _ = adapter.poll(now=1000.5)
+        by_p = {c.project: c for c in crews_idle}
+        self.assertEqual(by_p["llama.cpp"].zone, "ready")
+        self.assertEqual(by_p["KoboldCPP"].zone, "ready")
+
+        def fake_busy(url: str, timeout: float = 0.5, max_bytes: int = 524288):
+            if url == "http://127.0.0.1:8080/props":
+                return {"model_path": "qwen2.5-3b.gguf", "default_generation_settings": {}}
+            if url == "http://127.0.0.1:8080/slots":
+                return [{"id": 0, "is_processing": True, "state": 1}]
+            if url == "http://127.0.0.1:5001/api/v1/model":
+                return {"result": "koboldcpp/mistral-7b.gguf"}
+            if url == "http://127.0.0.1:5001/api/extra/generate/check":
+                return {"results": [{"text": "Hello world..."}]}
+            return None
+
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_busy):
+            adapter._probe_worker_thread({8080, 5001}, now=1005.0)
+            adapter._last_check_at = 1005.0
+            crews_busy, _ = adapter.poll(now=1005.5)
+        by_p2 = {c.project: c for c in crews_busy}
+        self.assertEqual(by_p2["llama.cpp"].zone, "working")
+        self.assertEqual(by_p2["KoboldCPP"].zone, "working")
+
+    def test_comfyui_fast_turbo_job_caught_via_history_without_cold_false_positive(self) -> None:
+        adapter = self._make_adapter()
+        hist_state = {
+            "data": {
+                "old-job-0": {
+                    "prompt": [1, "old-job-0", {"4": {"inputs": {"ckpt_name": "sdxl_base.safetensors"}}}],
+                    "status": {"completed": True, "status_str": "success"},
+                }
+            }
+        }
+
+        def fake_get(url: str, timeout: float = 0.5, max_bytes: int = 524288):
+            if url == "http://127.0.0.1:8188/queue":
+                return {"queue_running": [], "queue_pending": []}
+            if url == "http://127.0.0.1:8188/history?max_items=1":
+                return hist_state["data"]
+            return None
+
+        # 1) Cold start with pre-existing old history -> MUST stay standby (ZERO false positive!)
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_get):
+            adapter._probe_worker_thread({8188}, now=1000.0)
+            adapter._last_check_at = 1000.0
+            crews0, _ = adapter.poll(now=1000.5)
+        self.assertEqual(len(crews0), 1)
+        self.assertEqual(crews0[0].zone, "ready")
+        self.assertEqual(crews0[0].tasks_done, 0)
+
+        # 2) Fast 1-second Turbo job starts & completes between /queue polls -> caught via /history!
+        hist_state["data"] = {
+            "fast-job-1": {
+                "prompt": [2, "fast-job-1", {"4": {"inputs": {"unet_name": "z_image_turbo_bf16.safetensors"}}}],
+                "status": {"completed": True, "status_str": "success"},
+            }
+        }
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_get):
+            adapter._probe_worker_thread({8188}, now=1004.0)
+            adapter._last_check_at = 1004.0
+            crews1, _ = adapter.poll(now=1004.5)
+        self.assertEqual(len(crews1), 1)
+        self.assertEqual(crews1[0].zone, "working")
+        self.assertEqual(crews1[0].activity, "generating")
+        self.assertIn("z_image_turbo", crews1[0].full_name.lower())
+
+        # 3) Next poll with same history ID -> settles cleanly back to ready & increments tasks_done!
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_get):
+            adapter._probe_worker_thread({8188}, now=1008.0)
+            adapter._last_check_at = 1008.0
+            crews2, _ = adapter.poll(now=1008.5)
+        self.assertEqual(crews2[0].zone, "ready")
+        self.assertEqual(crews2[0].tasks_done, 1)
+
+        # 4) Failed/errored ComfyUI job in /history MUST NOT trigger active or increment tasks_done!
+        hist_state["data"] = {
+            "err-job-2": {
+                "prompt": [3, "err-job-2", {"4": {"inputs": {"ckpt_name": "missing.safetensors"}}}],
+                "status": {"completed": False, "status_str": "error"},
+            }
+        }
+        with mock.patch.object(local_ai_mod, "_http_get_json", side_effect=fake_get):
+            adapter._probe_worker_thread({8188}, now=1012.0)
+            adapter._last_check_at = 1012.0
+            crews3, _ = adapter.poll(now=1012.5)
+        self.assertEqual(crews3[0].zone, "ready")
+        self.assertEqual(crews3[0].tasks_done, 1)
+
+    def test_http_get_json_accepts_real_json_arrays_for_llamacpp_slots(self) -> None:
+        import http.server
+        import json as _json
+        import threading
+
+        class _SlotsHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = _json.dumps([{"id": 0, "is_processing": False, "state": 0}]).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlotsHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = local_ai_mod._http_get_json(f"http://127.0.0.1:{srv.server_address[1]}/slots", timeout=1.0)
+            self.assertIsInstance(res, list)
+            self.assertEqual(res[0]["is_processing"], False)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

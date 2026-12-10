@@ -184,6 +184,18 @@
       background: var(--card); border: 1px solid var(--border); border-radius: 999px;
       padding: 2px 7px; font-size: 9.5px; color: var(--muted); cursor: pointer; opacity: 0.85;
     }
+    .overlay-demo-chip {
+      position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+      display: none; align-items: center; gap: 5px; z-index: 17;
+      background: var(--surface); color: var(--accent); border: 1px solid var(--accent);
+      border-radius: 999px; padding: 3px 10px; font-size: 10px; font-weight: 700;
+      cursor: pointer; white-space: nowrap;
+    }
+    body.overlay-mode .overlay-demo-chip.show { display: inline-flex; }
+    body.obs-mode .overlay-demo-chip,
+    html.obs-mode .overlay-demo-chip { display: none !important; }
+    body.overlay-mode .overlay-demo-chip.show ~ .overlay-micro-hint { bottom: 34px; }
+    body.overlay-mode .overlay-demo-chip.show ~ .toast { bottom: 36px; }
     .mini-btn.on { border-color: var(--accent); color: var(--accent); opacity: 1; }
     @media (max-width: 440px) {
       body.overlay-mode .overlay-dock { gap: 3px; }
@@ -218,6 +230,7 @@
     body.overlay-mode.click-through .quick-menu,
     body.overlay-mode.click-through .consent-backdrop,
     body.overlay-mode.click-through .rename-backdrop,
+    body.overlay-mode.click-through .overlay-demo-chip,
     body.overlay-mode.click-through .overlay-micro-hint {
       opacity: 0 !important;
       visibility: hidden !important;
@@ -331,7 +344,7 @@
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       margin-top: 4px; font-size: 9.5px; color: var(--muted);
     }
-    .qm-desktop-only.hidden, .qm-row.hidden, .qm-act-btn.hidden { display: none; }
+    .qm-sec.hidden, .qm-desktop-only.hidden, .qm-row.hidden, .qm-act-btn.hidden { display: none; }
 
     .toast {
       position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
@@ -572,6 +585,7 @@
         <button id="btnMenuMini" class="mini-btn" data-i18n="dock.menu" data-i18n-title="dock.menu_title">⚙️ Menu</button>
       </div>
       <div id="resizeGrip" class="resize-grip" data-i18n-title="dock.resize_title">◢</div>
+      <button type="button" id="overlayDemoChip" class="overlay-demo-chip" data-i18n="dock.demo_chip">🎬 DEMO · Live</button>
       <div id="toast" class="toast"></div>
 
       <!-- Empty-State Onboarding Card when 0 Live Sessions are active -->
@@ -594,7 +608,8 @@
           <div id="emptyDetectedList" class="empty-det-chips"></div>
           <div data-i18n="empty.connect_auto">Auto-detected (0 setup): Antigravity · Claude Code · Codex CLI · Ollama · ComfyUI · SD Forge · LM Studio</div>
           <div>
-            <div style="margin-bottom:2px" data-i18n="empty.connect_cursor">Cursor IDE (1 command):</div>
+            <div style="margin-bottom:4px" data-i18n="empty.connect_cursor">Grok Build (formerly Cursor):</div>
+            <button type="button" id="btnCursorHookToggle" class="empty-btn" style="width:100%;margin-bottom:4px" data-i18n="empty.cursor_install_btn">⚡ 1-Click Connect Grok Build (Cursor)</button>
             <code id="emptyCursorCmd" class="empty-code">python examples/cursor_hook.py --install</code>
           </div>
           <div>
@@ -603,7 +618,7 @@
           </div>
           <button type="button" id="btnEmptyTestCrew" class="empty-btn-sec" style="width:100%" data-i18n="empty.test_crew">⚡ Send Test Crew</button>
         </div>
-        <div class="empty-tools" data-i18n="empty.hint_tools">Antigravity · Claude Code · Codex · Cursor · Ollama · ComfyUI · SD Forge · LM Studio</div>
+        <div class="empty-tools" data-i18n="empty.hint_tools">Antigravity · Claude Code · Grok Build (Cursor) · Codex · Ollama · ComfyUI · SD Forge · LM Studio</div>
       </div>
 
       <!-- In-Overlay Multi-Toggle Quick Settings Menu (stays open across clicks & syncs live with mini-tray!) -->
@@ -728,6 +743,16 @@
           </div>
           <div class="qm-act-row">
             <button type="button" id="qmSnapAnother" class="qm-act-btn" data-i18n="qm.jump_another">⚡ Jump to Another Blank Spot</button>
+          </div>
+        </div>
+
+        <div class="qm-sec" id="qmSecIntegrations">
+          <div class="qm-row" id="qmCursorHook">
+            <span class="qm-lbl">
+              <span class="qm-lbl-main" data-i18n="qm.cursor_hook">⚡ Connect Grok Build (Cursor)</span>
+              <span class="qm-lbl-sub" data-i18n="qm.cursor_hook_sub">1-click safe fail-open hook (~/.cursor/hooks.json)</span>
+            </span>
+            <span class="qm-sw"></span>
           </div>
         </div>
 
@@ -882,6 +907,7 @@
       }
       if (isChroma) document.body.classList.add("chroma-key");
       if (isObs) document.body.classList.add("obs-mode");
+      const overlayToken = (qs.get("ot") || "").trim();
 
       const fetchWithTimeout = (url, opts = {}, timeoutMs = 4000) => {
         if (typeof AbortController === "undefined") {
@@ -934,20 +960,23 @@
       let renameTargetCrew = null;
       let renamePausedDodge = false;
 
-      const closeRenameModal = (submit) => {
+      const closeRenameModal = (submit, notifyBackend = true) => {
         if (!renameModal || !renameModal.classList.contains("open")) return;
         const crew = renameTargetCrew;
         const val = renameInput ? renameInput.value : "";
         renameModal.classList.remove("open");
         renameTargetCrew = null;
-        if (renamePausedDodge) {
+        if (notifyBackend && isOverlay && (renamePausedDodge || (overlayState && overlayState.available))) {
           renamePausedDodge = false;
           lastMenuToggleTs = performance.now();
+          const stillOpen = quickMenu.classList.contains("open") || Boolean(consentModal && consentModal.classList.contains("open"));
           fetchWithTimeout("/api/overlay/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
+            body: JSON.stringify({ menu_open: stillOpen, menu_seq: ++menuSeq, input_focus: false }),
           }, 2000).catch(() => {});
+        } else {
+          renamePausedDodge = false;
         }
         stage.setExternalPointer(-999, -999, false);
         if (submit && crew) {
@@ -963,27 +992,31 @@
         if (!crew || isObs) return;
         stage.setExternalPointer(-999, -999, false);
         renameTargetCrew = crew;
-        renamePausedDodge = Boolean(overlayState && overlayState.available && !quickMenu.classList.contains("open"));
-        if (renamePausedDodge) {
-          lastMenuToggleTs = performance.now();
-          fetchWithTimeout("/api/overlay/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ menu_open: true, menu_seq: ++menuSeq }),
-          }, 2000).catch(() => {});
-        }
+        renamePausedDodge = Boolean(isOverlay && overlayState && overlayState.available && !quickMenu.classList.contains("open"));
         if (renameSub) renameSub.textContent = crew.name || "";
         if (renameInput) {
           renameInput.placeholder = tr("rename.placeholder");
           renameInput.value = crew.name || "";
         }
         if (renameModal) renameModal.classList.add("open");
-        setTimeout(() => {
-          if (renameInput) {
+        const focusRenameInput = () => {
+          if (renameModal && renameModal.classList.contains("open") && renameInput) {
             renameInput.focus();
             renameInput.select();
           }
-        }, 20);
+        };
+        if (isOverlay && overlayState && overlayState.available) {
+          lastMenuToggleTs = performance.now();
+          fetchWithTimeout("/api/overlay/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_open: true, menu_seq: ++menuSeq, input_focus: true }),
+          }, 2000).catch(() => {}).finally(() => {
+            setTimeout(focusRenameInput, 15);
+          });
+        } else {
+          setTimeout(focusRenameInput, 20);
+        }
       };
       if (btnRenameCancel) btnRenameCancel.onclick = () => closeRenameModal(false);
       if (btnRenameSave) btnRenameSave.onclick = () => closeRenameModal(true);
@@ -998,6 +1031,32 @@
           if (e.target === renameModal) closeRenameModal(false);
         });
       }
+
+      const copyTextReliable = (txt) => {
+        if (!txt) return Promise.resolve(false);
+        const viaBackend = () => {
+          if (window.__IDLECREWS_STATIC_DEMO__) return Promise.resolve(false);
+          const bodyObj = overlayToken ? { text: txt, overlay_token: overlayToken } : { text: txt };
+          return fetchOverlayJson("/api/overlay/clipboard", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(bodyObj),
+          }, 2000).then((r) => Boolean(r && r.ok)).catch(() => false);
+        };
+        if (isOverlay && !window.__IDLECREWS_STATIC_DEMO__) {
+          return viaBackend().then((ok) => {
+            if (ok) return true;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              return navigator.clipboard.writeText(txt).then(() => true).catch(() => false);
+            }
+            return false;
+          });
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(txt).then(() => true).catch(() => viaBackend());
+        }
+        return viaBackend();
+      };
 
       const toastEl = document.getElementById("toast");
       let toastTimer = 0;
@@ -1031,18 +1090,21 @@
             if (ackAction === "sent_to_lounge") showToast(tr("toast.lounge_web", { name: c.name }));
             return;
           }
-          if (c.source !== "local_ai" && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(c.name).catch(() => {});
-          }
-          fetchJson("/api/overlay/focus-session", {
+          const copyP = c.source !== "local_ai" ? copyTextReliable(c.name) : Promise.resolve(false);
+          const focusP = fetchJson("/api/overlay/focus-session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ session_id: c.id, project: c.project || "", name: c.name }),
-          }, 3000).then((res) => {
+          }, 3000).catch(() => ({ focused: false }));
+          Promise.all([focusP, copyP]).then(([res, copied]) => {
             if (ackAction === "sent_to_lounge") {
-              showToast(res.focused ? tr("toast.lounge_focus", { name: c.name }) : tr("toast.lounge_only", { name: c.name }));
+              showToast(res && res.focused ? tr("toast.lounge_focus", { name: c.name }) : tr("toast.lounge_only", { name: c.name }));
             } else if (c.source !== "local_ai") {
-              showToast(res.focused ? tr("toast.focus_copy", { name: c.name }) : tr("toast.copy_only", { name: c.name }));
+              if (res && res.focused) {
+                showToast(copied ? tr("toast.focus_copy", { name: c.name }) : tr("toast.focus_only", { name: c.name }));
+              } else if (copied) {
+                showToast(tr("toast.copy_only", { name: c.name }));
+              }
             }
           }).catch(() => {});
         },
@@ -1063,12 +1125,16 @@
       const btnEmptyConnect = document.getElementById("btnEmptyConnect");
       const emptyConnectPanel = document.getElementById("emptyConnectPanel");
       const emptyDetectedList = document.getElementById("emptyDetectedList");
+      const btnCursorHookToggle = document.getElementById("btnCursorHookToggle");
+      const qmCursorHookRow = document.getElementById("qmCursorHook");
       const emptyCursorCmd = document.getElementById("emptyCursorCmd");
       const emptyObsUrl = document.getElementById("emptyObsUrl");
       const btnEmptyTestCrew = document.getElementById("btnEmptyTestCrew");
+      const overlayDemoChip = document.getElementById("overlayDemoChip");
       const emptyLangBtns = Array.from(document.querySelectorAll("[data-empty-lang]"));
       const btnDismissEmpty = document.getElementById("btnDismissEmpty");
       let emptyDismissed = false;
+      let cursorHookActive = false;
       if (emptyObsUrl) {
         const obsBase = window.__IDLECREWS_STATIC_DEMO__ ? "http://127.0.0.1:47821" : window.location.origin;
         emptyObsUrl.textContent = `${obsBase}/?obs=1&fps=60`;
@@ -1077,31 +1143,106 @@
         if (!el) return;
         el.onclick = () => {
           const txt = el.textContent || "";
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(txt).then(() => showToast(tr("toast.copy_only", { name: txt.slice(0, 32) }))).catch(() => {});
-          }
+          copyTextReliable(txt).then((ok) => {
+            if (ok) showToast(tr("toast.copy_text"));
+          });
         };
       };
       wireCopyCode(emptyCursorCmd);
       wireCopyCode(emptyObsUrl);
 
+      const qmSecIntegrations = document.getElementById("qmSecIntegrations");
+      let cursorHookBusy = false;
+
+      function syncCursorHookButton() {
+        const hideHookUi = Boolean(window.__IDLECREWS_STATIC_DEMO__) || Boolean(overlayState && overlayState.available && !overlayToken);
+        if (qmSecIntegrations) {
+          qmSecIntegrations.classList.toggle("hidden", hideHookUi);
+        }
+        if (qmCursorHookRow) {
+          qmCursorHookRow.classList.toggle("hidden", hideHookUi);
+          qmCursorHookRow.classList.toggle("on", Boolean(cursorHookActive));
+        }
+        if (!btnCursorHookToggle) return;
+        if (hideHookUi) {
+          btnCursorHookToggle.style.display = "none";
+          return;
+        }
+        btnCursorHookToggle.style.display = "";
+        btnCursorHookToggle.classList.toggle("empty-btn", !cursorHookActive);
+        btnCursorHookToggle.classList.toggle("empty-btn-sec", cursorHookActive);
+        btnCursorHookToggle.textContent = tr(cursorHookActive ? "empty.cursor_remove_btn" : "empty.cursor_install_btn");
+      }
+
+      function toggleCursorHookAction() {
+        if (cursorHookBusy) return;
+        cursorHookBusy = true;
+        const wantInstall = !cursorHookActive;
+        if (btnCursorHookToggle) btnCursorHookToggle.disabled = true;
+        if (qmCursorHookRow) qmCursorHookRow.style.opacity = "0.6";
+        const hookBody = overlayToken ? { install: wantInstall, overlay_token: overlayToken } : { install: wantInstall };
+        fetchOverlayJson("/api/hooks/cursor", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(hookBody),
+        }, 6000).then((res) => {
+          if (res && res.ok) {
+            cursorHookActive = Boolean(res.installed);
+            syncCursorHookButton();
+            showToast(tr(cursorHookActive ? "toast.cursor_installed" : "toast.cursor_removed"));
+            refreshDetectedToolsPanel();
+          } else {
+            const emsg = (res && (res.message || res.error)) || "failed";
+            showToast(tr("toast.cursor_error", { msg: String(emsg) }));
+          }
+        }).catch(() => {
+          showToast(tr("toast.cursor_error", { msg: "network" }));
+        }).finally(() => {
+          cursorHookBusy = false;
+          if (btnCursorHookToggle) btnCursorHookToggle.disabled = false;
+          if (qmCursorHookRow) qmCursorHookRow.style.opacity = "";
+        });
+      }
+
       function refreshDetectedToolsPanel() {
-        if (!emptyDetectedList) return;
+        if (!emptyDetectedList && !qmCursorHookRow) return;
         fetchJson("/api/detected-tools", {}, 3000).then((res) => {
           const tools = (res && Array.isArray(res.tools)) ? res.tools : [];
-          emptyDetectedList.textContent = "";
-          for (const t of tools) {
-            const chip = document.createElement("span");
-            chip.className = "empty-det-chip" + (t.active ? " on" : "");
-            const dot = document.createElement("span");
-            dot.className = "empty-det-dot";
-            const lbl = document.createElement("span");
-            lbl.textContent = t.label || t.id || "";
-            chip.appendChild(dot);
-            chip.appendChild(lbl);
-            emptyDetectedList.appendChild(chip);
+          cursorHookActive = Boolean(res && res.cursor);
+          syncCursorHookButton();
+          if (emptyCursorCmd && res) {
+            if (res.frozen && res.platform === "win32") {
+              emptyCursorCmd.textContent = "IdleCrews.exe --install-cursor-hook";
+            } else if (res.platform && res.platform !== "win32") {
+              emptyCursorCmd.textContent = "python3 examples/cursor_hook.py --install";
+            } else {
+              emptyCursorCmd.textContent = "python examples/cursor_hook.py --install";
+            }
+          }
+          if (emptyDetectedList) {
+            emptyDetectedList.textContent = "";
+            for (const t of tools) {
+              const chip = document.createElement("span");
+              chip.className = "empty-det-chip" + (t.active ? " on" : "");
+              const dot = document.createElement("span");
+              dot.className = "empty-det-dot";
+              const lbl = document.createElement("span");
+              lbl.textContent = t.label || t.id || "";
+              chip.appendChild(dot);
+              chip.appendChild(lbl);
+              emptyDetectedList.appendChild(chip);
+            }
           }
         }).catch(() => {});
+      }
+      if (btnCursorHookToggle) btnCursorHookToggle.onclick = toggleCursorHookAction;
+      if (qmCursorHookRow) qmCursorHookRow.onclick = toggleCursorHookAction;
+      if (overlayDemoChip) {
+        overlayDemoChip.onclick = () => fetchWithTimeout("/api/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "live" }),
+        }, 4000).catch(() => {});
       }
       if (btnEmptyConnect && emptyConnectPanel) {
         btnEmptyConnect.onclick = () => {
@@ -1205,6 +1346,7 @@
           eb.classList.toggle("active", eb.dataset.emptyLang === effLang);
         }
         if (renameInput) renameInput.placeholder = tr("rename.placeholder");
+        syncCursorHookButton();
         syncStyleControls(styleState);
         if (typeof syncOverlayMenus === "function") syncOverlayMenus();
         const bOrb = document.getElementById("btnOrbit");
@@ -1380,6 +1522,9 @@
         if (emptyStageCard) {
           emptyStageCard.classList.toggle("show", !isObs && !isDemo && crewCount === 0 && !emptyDismissed);
         }
+        if (overlayDemoChip) {
+          overlayDemoChip.classList.toggle("show", isOverlay && !isObs && isDemo);
+        }
         document.getElementById("btnLive").classList.toggle("active", !isDemo);
         document.getElementById("btnDemo").classList.toggle("active", isDemo);
         document.querySelectorAll(".qm-mode-btn").forEach((b) => b.classList.toggle("active", (b.dataset.mode === "demo") === isDemo));
@@ -1521,12 +1666,12 @@
               const consentOpen = Boolean(consentModal && consentModal.classList.contains("open"));
               if (c.menu_open === false && quickMenu.classList.contains("open") && menuAge > 1200) {
                 setQuickMenuOpen(false, false);
-              } else if (c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && !consentOpen && menuAge > 2000 && overlayState.available) {
+              } else if (((c.menu_open === true && !quickMenu.classList.contains("open") && !renameOpen && !consentOpen) || (c.input_focus === true && !renameOpen)) && menuAge > 2000 && overlayState.available) {
                 lastMenuToggleTs = performance.now();
                 fetchWithTimeout("/api/overlay/settings", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ menu_open: false, menu_seq: ++menuSeq }),
+                  body: JSON.stringify({ menu_open: quickMenu.classList.contains("open") || consentOpen, menu_seq: ++menuSeq, input_focus: false }),
                 }, 2500).catch(() => {});
               }
               const evList = Array.isArray(c.bounce_events) && c.bounce_events.length
@@ -1553,8 +1698,8 @@
                 drawer.classList.remove("open");
                 document.body.classList.remove("drawer-open");
                 closeConsentModal(false);
-                closeRenameModal(false);
                 setQuickMenuOpen(false, false);
+                closeRenameModal(false, false);
                 cancelActiveWinInteraction();
                 stage.setExternalPointer(c.x, c.y, inside);
               } else {
@@ -1639,7 +1784,7 @@
         btnEmptyTryDemo.onclick = () => fetchWithTimeout("/api/mode", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: "demo" }),
+          body: JSON.stringify({ mode: "demo", persist: false }),
         }, 4000).catch(() => {});
       }
 
@@ -1755,6 +1900,7 @@
           qmRevokeBtn.classList.toggle("hidden", !(avail && overlayState.consented));
         }
         if (qmUnpinTag) qmUnpinTag.classList.toggle("show", pinned);
+        syncCursorHookButton();
 
         document.querySelectorAll("#quickMenu .qm-row[data-setting]").forEach((row) => {
           const k = row.dataset.setting;
@@ -1873,6 +2019,7 @@
           fetchJson("/api/overlay/state", {}, 3000).then((st) => {
             if (applyOverlayPatch(st)) syncOverlayMenus();
           }).catch(() => {});
+          if (!window.__IDLECREWS_STATIC_DEMO__) refreshDetectedToolsPanel();
         }
         if (notifyBackend && overlayState.available && wasOpen !== open) {
           const seq = ++menuSeq;
@@ -1887,7 +2034,7 @@
       window.addEventListener("pagehide", () => {
         if (isOverlay && overlayState.available && navigator.sendBeacon) {
           try {
-            const payload = JSON.stringify({ menu_open: false, menu_seq: ++menuSeq });
+            const payload = JSON.stringify({ menu_open: false, input_focus: false, menu_seq: ++menuSeq });
             navigator.sendBeacon("/api/overlay/settings", new Blob([payload], { type: "application/json" }));
             if (winDrag && dragMoved) {
               const pDrag = JSON.stringify({ dx: pendDx, dy: pendDy, done: true, seq: ++dragSeq });
@@ -2019,7 +2166,6 @@
       // Report exact browser chrome height/width to Windows overlay so SetWindowRgn slices off 100% of titlebar/border!
       let vpDebounceTimer = 0;
       let initViewportAcked = false;
-      const overlayToken = (qs.get("ot") || "").trim();
       if (isOverlay && overlayToken) {
         const sendViewport = (isInit = false) => {
           if (overlayStateLoaded && !overlayState.available) return Promise.resolve();

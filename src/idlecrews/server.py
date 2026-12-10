@@ -20,6 +20,34 @@ from urllib.parse import urlparse
 from idlecrews.engine import WorldEngine
 from idlecrews.paths import get_logs_dir
 
+_CLIPBOARD_LOCK = threading.Lock()
+_HOOK_LOCK = threading.Lock()
+_WIN_CLIPBOARD_DLLS: Optional[Tuple[Any, Any]] = None
+
+
+def _get_win_clipboard_dlls() -> Tuple[Any, Any]:
+    global _WIN_CLIPBOARD_DLLS
+    if _WIN_CLIPBOARD_DLLS is None:
+        import ctypes
+
+        u32 = ctypes.WinDLL("user32")
+        k32 = ctypes.WinDLL("kernel32")
+        u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        u32.OpenClipboard.restype = ctypes.c_bool
+        u32.EmptyClipboard.restype = ctypes.c_bool
+        u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        u32.SetClipboardData.restype = ctypes.c_void_p
+        u32.CloseClipboard.restype = ctypes.c_bool
+        k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        k32.GlobalUnlock.restype = ctypes.c_bool
+        k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        _WIN_CLIPBOARD_DLLS = (u32, k32)
+    return _WIN_CLIPBOARD_DLLS
+
 
 class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR permits split-brain dual listeners on the same loopback port!
@@ -718,6 +746,113 @@ class IdleCrewsServer:
                     self._send_json({"ok": False, "available": False, "error": "overlay inactive"}, status=400)
                     return
 
+                if path == "/api/overlay/clipboard":
+                    if not self._is_loopback_client():
+                        self._send_json({"ok": False, "error": "loopback only"}, status=403)
+                        return
+                    if srv.overlay_bridge is not None and hasattr(srv.overlay_bridge, "_check_overlay_token"):
+                        if not srv.overlay_bridge._check_overlay_token(data):
+                            self._send_json({"ok": False, "error": "invalid overlay token"}, status=403)
+                            return
+                    txt = data.get("text")
+                    if not isinstance(txt, str) or not txt or len(txt) > 4096:
+                        self._send_json({"ok": False, "error": "invalid text"}, status=400)
+                        return
+                    copied = False
+                    if sys.platform == "win32":
+                        try:
+                            import ctypes
+
+                            buf_bytes = (txt + "\x00").encode("utf-16-le")
+                            with _CLIPBOARD_LOCK:
+                                u32, k32 = _get_win_clipboard_dlls()
+                                if u32.OpenClipboard(None):
+                                    hmem = None
+                                    try:
+                                        u32.EmptyClipboard()
+                                        hmem = k32.GlobalAlloc(0x0002, len(buf_bytes))  # GMEM_MOVEABLE
+                                        if hmem:
+                                            ptr = k32.GlobalLock(hmem)
+                                            if ptr:
+                                                ctypes.memmove(ptr, buf_bytes, len(buf_bytes))
+                                                k32.GlobalUnlock(hmem)
+                                                if u32.SetClipboardData(13, hmem):  # CF_UNICODETEXT
+                                                    hmem = None  # OS owns hmem on success
+                                                    copied = True
+                                    finally:
+                                        if hmem:
+                                            k32.GlobalFree(hmem)
+                                        u32.CloseClipboard()
+                        except Exception:
+                            copied = False
+                    elif sys.platform == "darwin":
+                        try:
+                            import subprocess
+
+                            r = subprocess.run(["pbcopy"], input=txt.encode("utf-8"), timeout=2.0)
+                            copied = r.returncode == 0
+                        except Exception:
+                            copied = False
+                    self._send_json({"ok": copied})
+                    return
+
+                if path == "/api/hooks/cursor":
+                    if not self._is_loopback_client():
+                        self._send_json({"ok": False, "error": "loopback only"}, status=403)
+                        return
+                    if srv.overlay_bridge is not None and hasattr(srv.overlay_bridge, "_check_overlay_token"):
+                        if not srv.overlay_bridge._check_overlay_token(data):
+                            self._send_json({"ok": False, "error": "invalid overlay token"}, status=403)
+                            return
+                    want_install = data.get("install")
+                    if not isinstance(want_install, bool):
+                        self._send_json({"ok": False, "error": "expected boolean install"}, status=400)
+                        return
+                    try:
+                        import importlib.util
+                        import site as _site
+                        from idlecrews.paths import get_bundle_root, get_repo_root
+
+                        with _HOOK_LOCK:
+                            repo_root = get_repo_root()
+                            bundle_root = get_bundle_root()
+                            cands = [
+                                repo_root / "examples" / "cursor_hook.py",
+                                bundle_root / "examples" / "cursor_hook.py",
+                                Path(sys.prefix) / "share" / "idlecrews" / "examples" / "cursor_hook.py",
+                                Path(sys.base_prefix) / "share" / "idlecrews" / "examples" / "cursor_hook.py",
+                            ]
+                            ub = getattr(_site, "USER_BASE", None)
+                            if ub:
+                                cands.append(Path(ub) / "share" / "idlecrews" / "examples" / "cursor_hook.py")
+                            sc_path = next((p for p in cands if p.is_file()), None)
+                            if sc_path is None:
+                                self._send_json({"ok": False, "error": "cursor_hook.py not found"}, status=500)
+                                return
+                            spec = importlib.util.spec_from_file_location("_ic_cursor_hook_api", str(sc_path))
+                            if spec is None or spec.loader is None:
+                                self._send_json({"ok": False, "error": "hook loader error"}, status=500)
+                                return
+                            mod = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(mod)
+                            ok_h, _msg_h = (
+                                mod.install_cursor_hook(script_path=sc_path)
+                                if want_install
+                                else mod.uninstall_cursor_hook()
+                            )
+                        safe_msg = (
+                            ("Hook installed" if want_install else "Hook removed")
+                            if ok_h
+                            else "Could not update ~/.cursor/hooks.json"
+                        )
+                        self._send_json(
+                            {"ok": bool(ok_h), "installed": bool(want_install and ok_h), "message": safe_msg},
+                            status=200 if ok_h else 400,
+                        )
+                    except Exception:
+                        self._send_json({"ok": False, "error": "hook setup failed"}, status=500)
+                    return
+
                 if path == "/api/overlay/shutdown":
                     # Localhost-only clean handoff so a replacement overlay removes the old tray icon cleanly!
                     cb = getattr(srv, "_shutdown_cb", None)
@@ -733,6 +868,7 @@ class IdleCrewsServer:
                 if path == "/api/event":
                     with srv._lock:
                         result = srv.engine.ingest_event(data)
+                    srv._invalidate_snapshot_cache()
                     srv._poll_wake.set()
                     if result.get("switched_to_live"):
                         srv._notify_tray()
@@ -743,6 +879,7 @@ class IdleCrewsServer:
                     action = str(data.get("action") or "")
                     with srv._lock:
                         srv.engine.trigger_demo(action)
+                    srv._invalidate_snapshot_cache()
                     srv._poll_wake.set()
                     srv._notify_tray()
                     self._send_json({"ok": True, "action": action})

@@ -24,6 +24,7 @@ import socket
 import struct
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -263,7 +264,9 @@ def _is_real_python_exe(path: str) -> bool:
 
 def _resolve_hook_python() -> str:
     """Return a real console Python interpreter for hook commands (never pythonw.exe, frozen .exe, or WindowsApps stub)."""
+    import glob
     import shutil
+    import subprocess
 
     if not getattr(sys, "frozen", False) and sys.executable:
         if os.path.basename(sys.executable).lower() == "pythonw.exe":
@@ -272,12 +275,56 @@ def _resolve_hook_python() -> str:
                 return sibling
         elif _is_real_python_exe(sys.executable):
             return sys.executable
-    candidates = ("python",) if sys.platform == "win32" else ("python3", "python")
-    for name in candidates:
-        found = shutil.which(name) or ""
-        if _is_real_python_exe(found):
-            return found
+    names = ("python.exe", "python3.exe") if sys.platform == "win32" else ("python3", "python")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d:
+            continue
+        for nm in names:
+            cand = os.path.join(d, nm)
+            if _is_real_python_exe(cand):
+                return cand
+    if sys.platform == "win32":
+        py_launcher = shutil.which("py") or os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "py.exe")
+        if os.path.isfile(py_launcher):
+            try:
+                kw: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 2.0}
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+                r = subprocess.run([py_launcher, "-3", "-c", "import sys; print(sys.executable)"], **kw)
+                if r.returncode == 0:
+                    exe = r.stdout.strip().splitlines()[0].strip() if r.stdout.strip() else ""
+                    if _is_real_python_exe(exe):
+                        return exe
+            except Exception:
+                pass
+        for pat in (
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python", "Python3*", "python.exe"),
+            r"C:\Python3*\python.exe",
+        ):
+            if not pat or pat.startswith("\\"):
+                continue
+            for cand in sorted(glob.glob(pat), reverse=True):
+                if _is_real_python_exe(cand):
+                    return cand
+    else:
+        for name in ("python3", "python"):
+            found = shutil.which(name) or ""
+            if _is_real_python_exe(found):
+                return found
     return ""
+
+
+def _drain_stdin_bounded(limit: int = 131072) -> None:
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return
+        if hasattr(sys.stdin, "buffer"):
+            sys.stdin.buffer.read(limit)
+        else:
+            sys.stdin.read(limit)
+    except Exception:
+        pass
 
 
 def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
@@ -375,7 +422,14 @@ def install_claude_hook(script_path: Optional[Path] = None, settings_path: Optio
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            os.replace(tmp_path, cfg_path)
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, cfg_path)
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.04)
         finally:
             if tmp_path.exists():
                 try:
@@ -415,7 +469,14 @@ def uninstall_claude_hook(settings_path: Optional[Path] = None) -> Tuple[bool, s
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-                os.replace(tmp_path, cfg_path)
+                for attempt in range(3):
+                    try:
+                        os.replace(tmp_path, cfg_path)
+                        break
+                    except PermissionError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.04)
             finally:
                 if tmp_path.exists():
                     try:
@@ -460,6 +521,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         listening = _win32_listening_ports(cand_ports)
         if listening is not None:
             if not listening:
+                _drain_stdin_bounded()
                 return 0
             ordered: List[int] = []
             for p_try in ([pid_port] if pid_port else []) + [req_port] + sorted(listening):
@@ -476,7 +538,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         raw_bytes = sys.stdin.buffer.read(4 * 1024 * 1024) if hasattr(sys.stdin, "buffer") else sys.stdin.read(4 * 1024 * 1024).encode("utf-8")
-        raw = raw_bytes.decode("utf-8", errors="replace")
+        raw = raw_bytes.decode("utf-8-sig", errors="replace")
         hook_data = json.loads(raw) if raw.strip() else {}
         if not isinstance(hook_data, dict):
             hook_data = {}
@@ -496,7 +558,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         fallback_cwd = ""
     cwd = str(hook_data.get("cwd") or fallback_cwd)
     project = os.path.basename(cwd.rstrip("/\\")) or "Workspace"
-    agent_id = str(hook_data.get("agent_id") or "").strip()[:24]
+    raw_agent_id = str(hook_data.get("agent_id") or "").strip()
+    if raw_agent_id.startswith("agent-"):
+        raw_agent_id = raw_agent_id[6:]
+    agent_id = raw_agent_id[:24]
     agent_type = str(hook_data.get("agent_type") or "").strip()[:24]
 
     if ev_low == "sessionend":

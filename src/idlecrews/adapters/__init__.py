@@ -6,6 +6,7 @@ from idlecrews.adapters.base import AgentAdapter
 from idlecrews.adapters.claude_code import ClaudeCodeAdapter
 from idlecrews.adapters.codex_cli import CodexCliAdapter
 from idlecrews.adapters.demo import DemoAdapter
+from idlecrews.adapters.lmstudio_chat import LMStudioChatAdapter
 from idlecrews.adapters.local_ai import LocalAIAdapter
 from idlecrews.adapters.webhook import WebhookAdapter
 
@@ -15,6 +16,7 @@ __all__ = [
     "ClaudeCodeAdapter",
     "CodexCliAdapter",
     "DemoAdapter",
+    "LMStudioChatAdapter",
     "LocalAIAdapter",
     "WebhookAdapter",
 ]

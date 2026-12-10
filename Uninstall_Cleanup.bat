@@ -23,26 +23,30 @@ if /i not "!CONFIRM!"=="Y" (
 )
 
 rem 1. Ask live IdleCrews overlay to quit cleanly across default + fallback ports (fast TCP probe -> ~0.3s when stopped!)
-powershell -NoProfile -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect('127.0.0.1', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri ('http://127.0.0.1:' + $p + '/api/overlay/shutdown') -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1800 }" >nul 2>&1
+powershell -NoProfile -Command "$hit=$false; foreach ($p in 47821..47829) { try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect('127.0.0.1', $p, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120, $false) -and $c.Connected) { $c.Close(); $hit=$true; Invoke-RestMethod -Uri ('http://127.0.0.1:' + $p + '/api/overlay/shutdown') -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 2 | Out-Null } else { $c.Close() } } catch {} }; if ($hit) { Start-Sleep -Milliseconds 1800 }; $ip = Get-Process -Name IdleCrews -ErrorAction SilentlyContinue; if ($ip) { $ip | Stop-Process -Force -ErrorAction SilentlyContinue; $ip | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }" >nul 2>&1
 
-rem 2. Uninstall hooks cleanly (skips Windows Store python stub; preserves all other hooks!)
-set "PY_CMD="
-where py >nul 2>&1
-if not errorlevel 1 (
-  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PY_CMD=py -3"
-)
-if not defined PY_CMD (
-  where python >nul 2>&1
+rem 2. Uninstall hooks cleanly (prefers frozen IdleCrews.exe in Portable ZIP; falls back to system Python for Source ZIP!)
+if exist "!CD!\IdleCrews.exe" (
+  "!CD!\IdleCrews.exe" --uninstall-cleanup >nul 2>&1
+) else (
+  set "PY_CMD="
+  where py >nul 2>&1
   if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-    if not errorlevel 1 set "PY_CMD=python"
+    py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
+    if not errorlevel 1 set "PY_CMD=py -3"
   )
-)
-if defined PY_CMD (
-  if exist "!CD!\src\idlecrews\sync_titles.py" !PY_CMD! -S "!CD!\src\idlecrews\sync_titles.py" --uninstall-hook
-  if exist "!CD!\examples\claude_code_hook.py" !PY_CMD! -S "!CD!\examples\claude_code_hook.py" --uninstall
-  if exist "!CD!\examples\cursor_hook.py" !PY_CMD! -S "!CD!\examples\cursor_hook.py" --uninstall
+  if not defined PY_CMD (
+    where python >nul 2>&1
+    if not errorlevel 1 (
+      python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
+      if not errorlevel 1 set "PY_CMD=python"
+    )
+  )
+  if defined PY_CMD (
+    if exist "!CD!\src\idlecrews\sync_titles.py" !PY_CMD! -S "!CD!\src\idlecrews\sync_titles.py" --uninstall-hook
+    if exist "!CD!\examples\claude_code_hook.py" !PY_CMD! -S "!CD!\examples\claude_code_hook.py" --uninstall
+    if exist "!CD!\examples\cursor_hook.py" !PY_CMD! -S "!CD!\examples\cursor_hook.py" --uninstall
+  )
 )
 
 rem 3. Optionally remove cached browser profile, local venv, and app data

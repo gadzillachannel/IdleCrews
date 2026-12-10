@@ -91,12 +91,15 @@ DEFAULT_HOST_EXES = (
     "anythingllm.exe",
     "anythingllmdesktop.exe",
     "cherry studio.exe",
+    "grok build.exe",
+    "grokbuild.exe",
 )
 
 DEFAULT_HOST_TITLES = (
     "Antigravity",
     "Claude",
     "Cursor",
+    "Grok Build",
     "ChatGPT",
     "Windsurf",
     "LM Studio",

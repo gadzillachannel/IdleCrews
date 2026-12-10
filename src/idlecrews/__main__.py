@@ -38,13 +38,14 @@ def _safe_print(msg: str, stream=None) -> None:
         pass
 
 
-def _win_alert(title: str, text: str) -> None:
+def _win_alert(title: str, text: str, info: bool = False) -> None:
     if sys.platform != "win32":
         return
     try:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(0, text, title, 0x00000030)  # MB_ICONWARNING
+        icon = 0x00000040 if info else 0x00000030  # MB_ICONINFORMATION / MB_ICONWARNING
+        ctypes.windll.user32.MessageBoxW(0, text, title, icon)
     except Exception:
         pass
 
@@ -72,7 +73,7 @@ def _is_idlecrews_running_on(bind_host: str, port: int) -> bool:
     return False
 
 
-def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str) -> int:
+def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str, show_dialog: bool = False) -> int:
     import importlib.util
 
     bundle_root = get_bundle_root()
@@ -87,13 +88,33 @@ def _run_hook_installer(repo_root: Path, script_name: str, action_flag: str) -> 
         candidates.append(Path(user_base) / "share" / "idlecrews" / "examples" / script_name)
     script_path: Optional[Path] = next((p for p in candidates if p.is_file()), None)
     if script_path is None:
-        _safe_print(f"Could not locate examples/{script_name} from {repo_root}", sys.stderr)
+        msg = f"Could not locate examples/{script_name} from {repo_root}"
+        _safe_print(msg, sys.stderr)
+        if show_dialog and is_frozen() and sys.platform == "win32":
+            _win_alert("IdleCrews Hook Setup", msg, info=False)
         return 1
     spec = importlib.util.spec_from_file_location("_idlecrews_hook_cli", str(script_path))
     if spec is None or spec.loader is None:
         return 1
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    ok: Optional[bool] = None
+    msg = ""
+    if script_name == "cursor_hook.py":
+        if action_flag == "--install" and hasattr(mod, "install_cursor_hook"):
+            ok, msg = mod.install_cursor_hook(script_path=script_path)
+        elif action_flag == "--uninstall" and hasattr(mod, "uninstall_cursor_hook"):
+            ok, msg = mod.uninstall_cursor_hook()
+    elif script_name == "claude_code_hook.py":
+        if action_flag == "--install" and hasattr(mod, "install_claude_hook"):
+            ok, msg = mod.install_claude_hook(script_path=script_path)
+        elif action_flag == "--uninstall" and hasattr(mod, "uninstall_claude_hook"):
+            ok, msg = mod.uninstall_claude_hook()
+    if ok is not None:
+        _safe_print(msg, sys.stdout if ok else sys.stderr)
+        if show_dialog and is_frozen() and sys.platform == "win32":
+            _win_alert("IdleCrews Hook Setup", msg, info=bool(ok))
+        return 0 if ok else 1
     return int(mod.main([action_flag]))
 
 
@@ -154,13 +175,13 @@ def main(argv=None) -> int:
                 pass
         return 0
     if args.install_claude_hook:
-        return _run_hook_installer(repo_root, "claude_code_hook.py", "--install")
+        return _run_hook_installer(repo_root, "claude_code_hook.py", "--install", show_dialog=True)
     if args.uninstall_claude_hook:
-        return _run_hook_installer(repo_root, "claude_code_hook.py", "--uninstall")
+        return _run_hook_installer(repo_root, "claude_code_hook.py", "--uninstall", show_dialog=True)
     if args.install_cursor_hook:
-        return _run_hook_installer(repo_root, "cursor_hook.py", "--install")
+        return _run_hook_installer(repo_root, "cursor_hook.py", "--install", show_dialog=True)
     if args.uninstall_cursor_hook:
-        return _run_hook_installer(repo_root, "cursor_hook.py", "--uninstall")
+        return _run_hook_installer(repo_root, "cursor_hook.py", "--uninstall", show_dialog=True)
 
     if args.debug:
         set_debug_logging(True)
@@ -312,6 +333,19 @@ def main(argv=None) -> int:
                 threading.Thread(target=preview_tray.run, name="idlecrews-preview-tray", daemon=True).start()
             except Exception:
                 preview_tray = None
+
+        def _shutdown_preview() -> None:
+            if preview_tray is not None:
+                try:
+                    preview_tray.stop()
+                except Exception:
+                    pass
+            try:
+                cand_srv.stop()
+            except Exception:
+                pass
+
+        cand_srv._shutdown_cb = _shutdown_preview  # type: ignore[attr-defined]
 
         def _on_bound() -> None:
             nonlocal chosen_port, url

@@ -11,7 +11,7 @@ IdleCrews is engineered as a strictly local desktop companion:
   - Enforces `Origin` / `Referer` / `Sec-Fetch-Site` + `Content-Type: application/json` validation on mutating POST endpoints (mitigates cross-site request forgery).
   - Rejects non-finite JSON constants (`NaN`, `Infinity`), oversized payloads, and path traversal attempts.
   - Emits `X-Frame-Options: DENY`, `Content-Security-Policy` (`frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
-  - Even when `--allow-lan` is explicitly enabled, `/api/privacy`, `/api/rename`, and `/api/overlay/*` remain restricted strictly to loopback clients. Note that enabling `--allow-lan` intentionally allows LAN peers on your trusted local network to view the stage, toggle display mode/theme/language, trigger Demo actions, and post webhook events to `/api/event` — do not enable `--allow-lan` on untrusted public Wi-Fi.
+  - Even when `--allow-lan` is explicitly enabled, `/api/privacy`, `/api/rename`, `/api/hooks/cursor`, and `/api/overlay/*` remain restricted strictly to loopback clients. Note that enabling `--allow-lan` intentionally allows LAN peers on your trusted local network to view the stage, toggle display mode/theme/language, trigger Demo actions, and post webhook events to `/api/event` — do not enable `--allow-lan` on untrusted public Wi-Fi.
 - **Overlay authentication token:** Viewport metrics, opt-in screen-scan consent changes (`/api/overlay/blank` & `/api/overlay/settings`), log-folder open actions, and Antigravity hook changes strictly verify the per-launch cryptographic `_overlay_token` using constant-time `secrets.compare_digest` (returning HTTP `403` on missing/invalid tokens).
 - **Opt-in screen scan (`blank_finder.py`):** Disabled by default. Requires explicit user consent, reads only a low-resolution grayscale thumbnail in RAM (~5 ms), never writes images to disk, never uploads data, and can be revoked anytime from Quick Menu (`Revoke Scan`) or System Tray.
 - **Zero-token local privacy redaction (`privacy.py`):** Defaults to `Safe` mode, redacting OS file paths, database & network URIs (`postgres://`, `mongodb+srv://`, `redis://`, `s3://`, `gs://`, `ssh://`, `ws://`, `wss://`), IPv4 addresses, `host:port`, emails, phone numbers, payment card / national ID numbers, API tokens (`sk-`, `sk_live_`, `whsec_`, `hf_`, `ghp_`, `gho_`, `npm_`, `glpat-`, `gsk_`, JWTs), and sensitive topic keywords locally before rendering UI labels.
@@ -27,7 +27,8 @@ IdleCrews reads ONLY local session metadata from your AI tools to drive animatio
 | `~/.gemini/config/projects/*.json` | Read-only | Official Antigravity project names for accurate island grouping |
 | `~/.claude/projects/*/*.jsonl` & `*/subagents/*.jsonl` | Read-only (incremental tail) | Claude Code live sessions, `TodoWrite` progress & subagents |
 | `~/.codex/sessions/**/*.jsonl` | Read-only (incremental tail) | OpenAI Codex CLI live sessions & tool calls |
-| `%LOCALAPPDATA%\IdleCrews\` *(or macOS/Linux app data dir)* | Read / Write | User settings (`overlay_config.json`, `privacy.json`, `ui_style.json`), isolated overlay browser profile & opt-in `--debug` logs |
+| `~/.lmstudio/conversations/*.conversation.json` | Read-only (mtime-cached) | LM Studio desktop chat live turn status, model & token count |
+| `%LOCALAPPDATA%\IdleCrews\` *(or macOS/Linux app data dir)* | Read / Write | User settings (`config/overlay.json`, `config/privacy.json`, `config/style.json`), optional zero-Python Cursor hook (`hooks/cursor_hook.ps1`), isolated overlay browser profile & opt-in `--debug` logs |
 
 ## Windows API Usage (Desktop Overlay Only)
 
@@ -40,6 +41,7 @@ On Windows, the optional native overlay (`src/idlecrews/overlay_win.py` and `src
 | `GetExtendedTcpTable` (`iphlpapi`) | Fast (~0.2 ms) local listening IPv4/IPv6 port check so closed localhost probes & fail-open hooks skip immediately | Never scans remote hosts or network traffic |
 | `EnumWindows` / `GetWindowRect` / `GetWindowText` / `AttachThreadInput` | Locate open AI IDE / Local AI window bounds for docking and bring your clicked IDE window to the front | Never injects into or modifies other apps |
 | `PIL.ImageGrab` / GDI `BitBlt` (strictly **opt-in**, off by default) | Read a low-res grayscale thumbnail in RAM (~5 ms) to find calm blank space & auto-match light/dark theme | Never saves screenshots to disk or sends data over the network |
+| `OpenClipboard` / `SetClipboardData` (user-click only) | Write copied command/URL text reliably from the no-activate Windows overlay (`POST /api/overlay/clipboard`) | Never reads existing clipboard contents or runs automatically |
 
 ## Privacy Policy & Network Statement
 

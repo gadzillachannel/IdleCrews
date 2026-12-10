@@ -29,6 +29,7 @@ hiddenimports = [
     "idlecrews.overlay_win",
     "idlecrews.blank_finder",
     "idlecrews.sync_titles",
+    "idlecrews.adapters.lmstudio_chat",
     "pystray",
     "pystray._win32",
     "PIL",

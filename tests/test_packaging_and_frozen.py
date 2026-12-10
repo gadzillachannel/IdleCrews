@@ -47,17 +47,46 @@ class PackagingAndFrozenTests(unittest.TestCase):
             cursor_cfg = Path(td) / "cursor_hooks.json"
             with mock.patch.object(sys, "frozen", True, create=True), \
                  mock.patch.object(sys, "executable", fake_exe), \
-                 mock.patch("shutil.which", return_value=None):
+                 mock.patch.dict("os.environ", {"PATH": "", "LOCALAPPDATA": td, "WINDIR": td}), \
+                 mock.patch("shutil.which", return_value=None), \
+                 mock.patch("glob.glob", return_value=[]):
                 ok_c, msg_c = claude_mod.install_claude_hook(settings_path=claude_cfg)
                 ok_u, msg_u = cursor_mod.install_cursor_hook(hooks_path=cursor_cfg)
                 py_sync = sync_titles_mod._resolve_console_python()
                 self.assertFalse(ok_c)
                 self.assertIn("Python", msg_c)
                 self.assertFalse(claude_cfg.exists())
-                self.assertFalse(ok_u)
-                self.assertIn("Python", msg_u)
-                self.assertFalse(cursor_cfg.exists())
                 self.assertEqual(py_sync, "")
+                if sys.platform == "win32":
+                    # On Windows without system Python, Cursor hook installs zero-Python PowerShell fallback (NEVER IdleCrews.exe!)
+                    self.assertTrue(ok_u, msg_u)
+                    self.assertIn("zero-Python", msg_u)
+                    self.assertTrue(cursor_cfg.exists())
+                    raw_u = cursor_cfg.read_text(encoding="utf-8")
+                    self.assertIn("cursor_hook.ps1", raw_u)
+                    self.assertNotIn("IdleCrews.exe", raw_u)
+                    self.assertTrue((Path(td) / "IdleCrews" / "hooks" / "cursor_hook.ps1").is_file())
+                else:
+                    self.assertFalse(ok_u)
+                    self.assertIn("Python", msg_u)
+                    self.assertFalse(cursor_cfg.exists())
+
+    def test_resolve_hook_python_skips_windowsapps_stub_in_path(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows-specific PATH stub ordering test")
+        cursor_mod = _load_module("_ic_cursor_path_test", REPO_ROOT / "examples" / "cursor_hook.py")
+        with tempfile.TemporaryDirectory() as td:
+            stub_dir = Path(td) / "Microsoft" / "WindowsApps"
+            stub_dir.mkdir(parents=True, exist_ok=True)
+            (stub_dir / "python.exe").write_bytes(b"")
+            real_dir = Path(td) / "RealPython"
+            real_dir.mkdir(parents=True, exist_ok=True)
+            real_py = real_dir / "python.exe"
+            real_py.write_bytes(b"MZ" + b"\x00" * 4096)
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                 mock.patch.dict("os.environ", {"PATH": f"{stub_dir};{real_dir}"}):
+                found = cursor_mod._resolve_hook_python()
+                self.assertEqual(Path(found).resolve(), real_py.resolve())
 
     def test_windowsapps_zero_byte_python_stub_is_rejected(self) -> None:
         claude_mod = _load_module("_ic_claude_stub_test", REPO_ROOT / "examples" / "claude_code_hook.py")

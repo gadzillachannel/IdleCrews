@@ -513,6 +513,26 @@ class PrivacyFilter:
             cut = norm[: max(1, max_len - 1)].rstrip()
         return cut + "…"
 
+    def sanitize_model(self, raw_model: str) -> str:
+        """Sanitize LLM/GPU model labels (hidden in minimal; secrets/sensitive buckets redacted in safe/full)."""
+        with self._lock:
+            self.reload_if_changed()
+            if self.mode == "minimal":
+                return ""
+            cleaned = str(raw_model or "").strip()[:96]
+            if not cleaned:
+                return ""
+            cleaned = API_SECRET_RE.sub("[key]", cleaned)
+            cleaned = HEX_SECRET_RE.sub("[key]", cleaned)
+            cleaned = URL_RE.sub("[url]", cleaned)
+            if "@" in cleaned:
+                cleaned = EMAIL_RE.sub("[redacted]", cleaned)
+            cleaned = WIN_PATH_RE.sub("[path]", cleaned)
+            if self.mode == "safe":
+                if self._match_sensitive_bucket(cleaned):
+                    return "Local Model"
+            return " ".join(cleaned.split())[:64]
+
     def sanitize_detail(self, activity: str, raw_detail: str = "", allow_demo: bool = False) -> str:
         with self._lock:
             self.reload_if_changed()

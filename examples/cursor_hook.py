@@ -15,12 +15,14 @@ Safety guarantees:
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import socket
 import struct
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -28,6 +30,35 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 DEFAULT_URL = "http://127.0.0.1:47821/api/event"
 FALLBACK_PORTS = tuple(range(47821, 47830))
 HOOK_MARKER = "cursor_hook.py"
+HOOK_PS1_MARKER = "cursor_hook.ps1"
+HOOK_MARKERS = (HOOK_MARKER, HOOK_PS1_MARKER)
+
+
+def _is_idlecrews_hook_entry(item: Any) -> bool:
+    s = json.dumps(item)
+    return any(m in s for m in HOOK_MARKERS)
+
+
+def _norm_sub_id(raw: str) -> str:
+    """Normalize Cursor subagent/tool_call IDs (which can contain newlines like 'call-...\\nfc_...') into a stable <=24-char ID."""
+    s = raw.strip()
+    if not s:
+        return ""
+    if len(s) <= 24 and "\n" not in s and "\r" not in s and " " not in s:
+        return s
+    return hashlib.md5(s.encode("utf-8")).hexdigest()[:16]
+
+
+def _drain_stdin_bounded(limit: int = 131072) -> None:
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return
+        if hasattr(sys.stdin, "buffer"):
+            sys.stdin.buffer.read(limit)
+        else:
+            sys.stdin.read(limit)
+    except Exception:
+        pass
 
 
 def _validated_loopback_url(raw_url: str) -> str:
@@ -146,13 +177,13 @@ def _read_overlay_pid_port() -> Optional[int]:
 
 
 def _emit_cursor_allow_json(ev_low: str) -> None:
-    """Always emit Cursor's fail-open allow JSON for before* hooks so Cursor never blocks."""
-    if not ev_low.startswith("before"):
-        return
-    if ev_low in ("beforeshellexecution", "beforemcpexecution"):
+    """Always emit Cursor's fail-open allow JSON for gating hooks so Cursor never blocks."""
+    if ev_low in ("beforeshellexecution", "beforemcpexecution", "subagentstart"):
         out = '{"permission": "allow"}\n'
-    else:
+    elif ev_low.startswith("before"):
         out = '{"continue": true}\n'
+    else:
+        return
     try:
         sys.stdout.write(out)
         sys.stdout.flush()
@@ -217,7 +248,9 @@ def _is_real_python_exe(path: str) -> bool:
 
 def _resolve_hook_python() -> str:
     """Return a real console Python interpreter for hook commands (never pythonw.exe, frozen .exe, or WindowsApps stub)."""
+    import glob
     import shutil
+    import subprocess
 
     if not getattr(sys, "frozen", False) and sys.executable:
         if os.path.basename(sys.executable).lower() == "pythonw.exe":
@@ -226,19 +259,264 @@ def _resolve_hook_python() -> str:
                 return sibling
         elif _is_real_python_exe(sys.executable):
             return sys.executable
-    candidates = ("python",) if sys.platform == "win32" else ("python3", "python")
-    for name in candidates:
-        found = shutil.which(name) or ""
-        if _is_real_python_exe(found):
-            return found
+
+    # Scan ALL PATH entries (not just shutil.which first hit, which gets shadowed by WindowsApps 0-byte stub!)
+    names = ("python.exe", "python3.exe") if sys.platform == "win32" else ("python3", "python")
+    path_env = os.environ.get("PATH", "")
+    for d in path_env.split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d:
+            continue
+        for nm in names:
+            cand = os.path.join(d, nm)
+            if _is_real_python_exe(cand):
+                return cand
+
+    if sys.platform == "win32":
+        # Check Python Launcher for Windows (py.exe — installed by default even when "Add to PATH" is unchecked!)
+        py_launcher = shutil.which("py") or os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "py.exe")
+        if os.path.isfile(py_launcher):
+            try:
+                kw: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 2.0}
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+                r = subprocess.run([py_launcher, "-3", "-c", "import sys; print(sys.executable)"], **kw)
+                if r.returncode == 0:
+                    exe = r.stdout.strip().splitlines()[0].strip() if r.stdout.strip() else ""
+                    if _is_real_python_exe(exe):
+                        return exe
+            except Exception:
+                pass
+        # Check standard per-user & system python.org install directories
+        roots = [
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python", "Python3*", "python.exe"),
+            r"C:\Python3*\python.exe",
+        ]
+        for pat in roots:
+            if not pat or pat.startswith("\\"):
+                continue
+            for cand in sorted(glob.glob(pat), reverse=True):
+                if _is_real_python_exe(cand):
+                    return cand
+    else:
+        for name in ("python3", "python"):
+            found = shutil.which(name) or ""
+            if _is_real_python_exe(found):
+                return found
     return ""
+
+
+def _ps1_hook_script_path() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return base / "IdleCrews" / "hooks" / HOOK_PS1_MARKER
+
+
+_WIN_PS1_HOOK_BODY = r'''param([string]$CliEv = "")
+$ErrorActionPreference = 'SilentlyContinue'
+function Emit-Allow([string]$evLow) {
+  if ($evLow -eq 'beforeshellexecution' -or $evLow -eq 'beforemcpexecution' -or $evLow -eq 'subagentstart') {
+    [Console]::Out.WriteLine('{"permission":"allow"}')
+  } elseif ($evLow.StartsWith('before')) {
+    [Console]::Out.WriteLine('{"continue":true}')
+  }
+}
+$evFallback = $CliEv.Trim().ToLowerInvariant()
+try {
+  $raw = ''
+  if ([Console]::IsInputRedirected) {
+    $sr = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8, $true)
+    $raw = $sr.ReadToEnd()
+  }
+  if ($raw) { $raw = $raw.TrimStart([char]0xFEFF) }
+  $d = $null
+  if ($raw.Trim().Length -gt 0) {
+    try { $d = $raw | ConvertFrom-Json } catch { $d = $null }
+  }
+  $ev = if ($d -and $d.hook_event_name) { [string]$d.hook_event_name } elseif ($CliEv) { $CliEv } else { 'afterFileEdit' }
+  $evLow = $ev.Trim().ToLowerInvariant()
+  $conv = ''
+  foreach ($k in @('conversation_id','parent_conversation_id','generation_id','session_id')) {
+    if ($d -and $d.PSObject.Properties[$k] -and $d.$k) { $conv = ([string]$d.$k).Trim(); if ($conv) { break } }
+  }
+  if ($conv.Length -gt 36) { $conv = $conv.Substring(0, 36) }
+  if (-not $conv) { Emit-Allow $evLow; exit 0 }
+
+  $rootDir = ''
+  if ($d -and $d.workspace_roots -and $d.workspace_roots.Count -gt 0 -and $d.workspace_roots[0]) {
+    $rootDir = [string]$d.workspace_roots[0]
+  } else {
+    $rootDir = (Get-Location).Path
+  }
+  if ($rootDir -match '^file://+') {
+    $rootDir = $rootDir -replace '^file://+',''
+    try { $rootDir = [System.Uri]::UnescapeDataString($rootDir) } catch {}
+  }
+  $rootDir = $rootDir.TrimEnd('/','\')
+  $proj = if ($rootDir) { [System.IO.Path]::GetFileName($rootDir) } else { '' }
+  if (-not $proj -or $proj.EndsWith(':') -or $proj.ToLowerInvariant() -in @('.cursor','cursor')) { $proj = 'Cursor' }
+
+  $parentConv = ''
+  foreach ($k in @('parent_conversation_id','parent_agent_id')) {
+    if ($d -and $d.PSObject.Properties[$k] -and $d.$k) { $parentConv = ([string]$d.$k).Trim(); if ($parentConv) { break } }
+  }
+  if ($parentConv.Length -gt 36) { $parentConv = $parentConv.Substring(0, 36) }
+  $rawConv = if ($d -and $d.conversation_id) { ([string]$d.conversation_id).Trim() } else { '' }
+  if ($rawConv.Length -gt 36) { $rawConv = $rawConv.Substring(0, 36) }
+  function Norm-SubId([string]$raw) {
+    $s = $raw.Trim()
+    if (-not $s) { return '' }
+    if ($s.Length -le 24 -and $s -notmatch '[\r\n\s]') { return $s }
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $hb = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))
+    return ([System.BitConverter]::ToString($hb) -replace '-','').ToLowerInvariant().Substring(0, 16)
+  }
+  $subRaw = ''
+  $subKeys = if ($evLow -in @('subagentstart','subagentstop')) { @('parent_tool_call_id','subagent_id','agent_id','task_id','tool_call_id') } else { @('parent_tool_call_id','subagent_id','agent_id') }
+  foreach ($k in $subKeys) {
+    if ($d -and $d.PSObject.Properties[$k] -and $d.$k) {
+      $cand = ([string]$d.$k).Trim()
+      if ($cand -and $cand -ne $conv -and $cand -ne $parentConv) { $subRaw = $cand; break }
+    }
+  }
+  if ($subRaw -and $parentConv) { $conv = $parentConv }
+  elseif (-not $subRaw -and $parentConv -and $rawConv -and $rawConv -ne $parentConv) {
+    $subRaw = $rawConv
+    $conv = $parentConv
+  }
+  $subId = Norm-SubId $subRaw
+  $subName = if ($d -and $d.subagent_type) { ([string]$d.subagent_type).Trim() } else { 'Subagent' }
+  if ($subName.Length -gt 24) { $subName = $subName.Substring(0, 24) }
+
+  $payload = $null
+  if ($evLow -eq 'sessionend') {
+    $payload = @{ id = "cursor-$conv"; remove = $true }
+  } elseif ($evLow -eq 'subagentstop') {
+    $also = @()
+    if ($d -and $d.child_conversation_id) {
+      $cc = ([string]$d.child_conversation_id).Trim()
+      if ($cc) {
+        if ($cc.Length -gt 36) { $cc = $cc.Substring(0, 36) }
+        $also += "cursor-$cc"
+        $also += ("cursor-sub-" + (Norm-SubId $cc))
+      }
+    }
+    if ($subId) {
+      $payload = @{ id = "cursor-sub-$subId"; remove = $true }
+      if ($also.Count -gt 0) { $payload['also_remove'] = $also }
+    } else {
+      $payload = @{ retire_children_of = "cursor-$conv" }
+    }
+  } elseif ($evLow -eq 'subagentstart') {
+    if (-not $subId) { Emit-Allow $evLow; exit 0 }
+    $payload = @{
+      id = "cursor-sub-$subId"; parent_id = "cursor-$conv"; is_subagent = $true;
+      name = $subName; project = $proj; role = 'subagent'; source = 'cursor';
+      tool = 'cursor'; activity = 'thinking'; zone = 'working'; detail = 'Subagent working'
+    }
+    if ($d -and $d.subagent_model) { $payload['model'] = ([string]$d.subagent_model).Trim() }
+    elseif ($d -and $d.model) { $payload['model'] = ([string]$d.model).Trim() }
+  } else {
+    $act = 'thinking'; $zone = 'working'; $det = 'Working'
+    if ($evLow -in @('stop','afteragentresponse')) { $act = 'idle'; $zone = 'ready'; $det = 'Ready at HUB' }
+    elseif ($evLow -eq 'beforesubmitprompt') { $act = 'thinking'; $zone = 'briefing'; $det = 'Thinking' }
+    elseif ($evLow -eq 'afterfileedit') { $act = 'coding'; $zone = 'working'; $det = 'Editing code' }
+    elseif ($evLow -eq 'beforeshellexecution') { $act = 'terminal'; $zone = 'working'; $det = 'Running command' }
+    elseif ($evLow -eq 'beforemcpexecution') {
+      $tn = if ($d -and $d.tool_name) { ([string]$d.tool_name).ToLowerInvariant() } else { '' }
+      $act = if ($tn -match 'browser|fetch|search|web') { 'web' } else { 'terminal' }
+      $det = if ($tn) { "Running $tn" } else { 'Running MCP tool' }
+    }
+    $isSub = [bool]($subId -and $evLow -notin @('stop','afteragentresponse','beforesubmitprompt'))
+    $cid = if ($isSub) { "cursor-sub-$subId" } else { "cursor-$conv" }
+    $capLabel = if ($proj -eq 'Cursor') { 'Cursor' } else { "Cursor $([char]0x00B7) $proj" }
+    $payload = @{
+      id = $cid; name = $(if ($isSub) { $subName } else { $capLabel });
+      project = $proj; role = $(if ($isSub) { 'subagent' } else { 'captain' });
+      is_subagent = $isSub; source = 'cursor'; tool = 'cursor';
+      activity = $act; zone = $zone; detail = $det
+    }
+    if ($isSub) { $payload['parent_id'] = "cursor-$conv" }
+    if ($evLow -eq 'beforesubmitprompt') { $payload['new_turn'] = $true }
+    if ($d -and $d.model) { $payload['model'] = ([string]$d.model).Trim() }
+  }
+
+  $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 5 -Compress))
+  $ports = @()
+  $envUrl = $env:IDLECREWS_URL
+  if ($envUrl) {
+    try { $u = [System.Uri]$envUrl; if ($u.Scheme -eq 'http' -and $u.IsLoopback -and $u.Port -gt 0) { $ports += $u.Port } } catch {}
+  }
+  if ($ports.Count -eq 0) {
+    $dataBase = if ($env:IDLECREWS_DATA_DIR) { $env:IDLECREWS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'IdleCrews' }
+    $pidFile = Join-Path $dataBase 'logs\overlay.pid'
+    if (Test-Path -LiteralPath $pidFile) {
+      try {
+        $pf = Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json
+        if ($pf.port) { $ports += [int]$pf.port }
+      } catch {}
+    }
+    foreach ($p in 47821..47829) { if ($ports -notcontains $p) { $ports += $p } }
+  }
+  try {
+    $listening = @{}
+    foreach ($ep in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+      $listening[$ep.Port] = $true
+    }
+    $ports = @($ports | Where-Object { $listening.ContainsKey($_) })
+  } catch {}
+  foreach ($port in $ports) {
+    $c = $null
+    try {
+      $c = New-Object System.Net.Sockets.TcpClient
+      $ar = $c.BeginConnect('127.0.0.1', $port, $null, $null)
+      if ($ar.AsyncWaitHandle.WaitOne(75, $false) -and $c.Connected) {
+        $c.EndConnect($ar)
+        $c.SendTimeout = 250; $c.ReceiveTimeout = 250
+        $ns = $c.GetStream()
+        $hdr = "POST /api/event HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($jsonBytes.Length)`r`nConnection: close`r`n`r`n"
+        $hb = [System.Text.Encoding]::ASCII.GetBytes($hdr)
+        $ns.Write($hb, 0, $hb.Length)
+        $ns.Write($jsonBytes, 0, $jsonBytes.Length)
+        $ns.Flush()
+        $buf = New-Object byte[] 512
+        $n = $ns.Read($buf, 0, $buf.Length)
+        if ($n -gt 0) {
+          $resp = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+          if ($resp -match '^HTTP/1\.\d 200 ' -and $resp -match '"ok"') { break }
+        }
+      }
+    } catch {} finally { if ($c) { try { $c.Close() } catch {} } }
+  }
+  Emit-Allow $evLow
+} catch {
+  Emit-Allow $evFallback
+}
+exit 0
+'''
+
+
+def _build_ps1_failopen_command(ps1_path: Path, event_arg: str) -> str:
+    ev_low = event_arg.lower()
+    if ev_low in ("beforeshellexecution", "beforemcpexecution", "subagentstart"):
+        fb_ps = "Write-Output (ConvertTo-Json @{permission='allow'} -Compress)"
+    elif ev_low.startswith("before"):
+        fb_ps = "Write-Output (ConvertTo-Json @{continue=[bool]1} -Compress)"
+    else:
+        fb_ps = ""
+    sp = str(ps1_path.resolve()).replace("\\", "/").replace("'", "''")
+    sp_ps = "'" + sp.replace("$", "'+[char]36+'").replace("`", "'+[char]96+'") + "'"
+    else_blk = f" else {{ {fb_ps} }}" if fb_ps else ""
+    return (
+        f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+        f'"if (Test-Path -LiteralPath ({sp_ps})) {{ & ({sp_ps}) {event_arg} }}{else_blk}"'
+    )
 
 
 def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str = "") -> str:
     py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
     resolved_sp = str(script_path.resolve())
     ev_low = event_arg.lower()
-    if ev_low in ("beforeshellexecution", "beforemcpexecution"):
+    if ev_low in ("beforeshellexecution", "beforemcpexecution", "subagentstart"):
         fb_json = '{"permission": "allow"}'
         fb_py = "{'permission':'allow'}"
     elif ev_low.startswith("before"):
@@ -273,8 +551,19 @@ def install_cursor_hook(script_path: Optional[Path] = None, hooks_path: Optional
     target_script = (script_path or Path(__file__)).resolve()
     cfg_path = hooks_path or _cursor_hooks_path()
     py_bin = _resolve_hook_python()
+    use_ps1 = False
+    ps1_path: Optional[Path] = None
     if not py_bin:
-        return False, "System Python not found on PATH; install Python 3.9+ to enable optional Cursor IDE hook."
+        if sys.platform == "win32":
+            use_ps1 = True
+            ps1_path = _ps1_hook_script_path()
+            try:
+                ps1_path.parent.mkdir(parents=True, exist_ok=True)
+                ps1_path.write_text(_WIN_PS1_HOOK_BODY, encoding="utf-8-sig")
+            except Exception as exc:
+                return False, f"Failed to write zero-Python Cursor PowerShell hook: {exc}"
+        else:
+            return False, "System Python3 not found on PATH; install Python 3.9+ to enable optional Cursor IDE hook."
     try:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         data: Dict[str, Any] = {"version": 1, "hooks": {}}
@@ -298,13 +587,20 @@ def install_cursor_hook(script_path: Optional[Path] = None, hooks_path: Optional
             "beforeMCPExecution",
             "subagentStart",
             "subagentStop",
+            "afterAgentResponse",
             "stop",
+            "sessionEnd",
         ):
             arr = hooks.get(ev_name)
             if not isinstance(arr, list):
                 arr = []
-            kept = [item for item in arr if HOOK_MARKER not in json.dumps(item)]
-            kept.append({"command": _build_failopen_command(target_script, ev_name, py_bin)})
+            kept = [item for item in arr if not _is_idlecrews_hook_entry(item)]
+            cmd = (
+                _build_ps1_failopen_command(ps1_path, ev_name)
+                if (use_ps1 and ps1_path is not None)
+                else _build_failopen_command(target_script, ev_name, py_bin)
+            )
+            kept.append({"command": cmd})
             hooks[ev_name] = kept
 
         fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".hooks.", suffix=".tmp")
@@ -312,20 +608,36 @@ def install_cursor_hook(script_path: Optional[Path] = None, hooks_path: Optional
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            os.replace(tmp_path, cfg_path)
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, cfg_path)
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.04)
         finally:
             if tmp_path.exists():
                 try:
                     tmp_path.unlink()
                 except OSError:
                     pass
-        return True, f"Installed safe fail-open Cursor hooks in {cfg_path}"
+        mode_lbl = "zero-Python PowerShell" if use_ps1 else "fail-open Python"
+        return True, f"Installed safe {mode_lbl} Cursor hooks in {cfg_path}"
     except Exception as exc:
         return False, f"Failed to install Cursor hooks: {exc}"
 
 
 def uninstall_cursor_hook(hooks_path: Optional[Path] = None) -> Tuple[bool, str]:
     cfg_path = hooks_path or _cursor_hooks_path()
+    # Clean up zero-Python helper script if present
+    if sys.platform == "win32" and hooks_path is None:
+        try:
+            ps1 = _ps1_hook_script_path()
+            if ps1.is_file():
+                ps1.unlink()
+        except OSError:
+            pass
     if not cfg_path.exists():
         return True, "No Cursor hooks.json found (already clean)"
     try:
@@ -340,7 +652,7 @@ def uninstall_cursor_hook(hooks_path: Optional[Path] = None) -> Tuple[bool, str]
         for ev_name in list(hooks.keys()):
             arr = hooks.get(ev_name)
             if isinstance(arr, list):
-                kept = [item for item in arr if HOOK_MARKER not in json.dumps(item)]
+                kept = [item for item in arr if not _is_idlecrews_hook_entry(item)]
                 removed += len(arr) - len(kept)
                 if kept:
                     hooks[ev_name] = kept
@@ -352,7 +664,14 @@ def uninstall_cursor_hook(hooks_path: Optional[Path] = None) -> Tuple[bool, str]
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-                os.replace(tmp_path, cfg_path)
+                for attempt in range(3):
+                    try:
+                        os.replace(tmp_path, cfg_path)
+                        break
+                    except PermissionError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.04)
             finally:
                 if tmp_path.exists():
                     try:
@@ -398,6 +717,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         listening = _win32_listening_ports(cand_ports)
         if listening is not None:
             if not listening:
+                _drain_stdin_bounded()
                 if cli_ev:
                     _emit_cursor_allow_json(cli_ev)
                     return 0
@@ -418,7 +738,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         raw_bytes = sys.stdin.buffer.read(4 * 1024 * 1024) if hasattr(sys.stdin, "buffer") else sys.stdin.read(4 * 1024 * 1024).encode("utf-8")
-        raw = raw_bytes.decode("utf-8", errors="replace")
+        raw = raw_bytes.decode("utf-8-sig", errors="replace")
         hook_data = json.loads(raw) if raw.strip() else {}
         if not isinstance(hook_data, dict):
             hook_data = {}
@@ -431,7 +751,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     if idlecrews_offline:
         _emit_cursor_allow_json(ev_low)
         return 0
-    conv_id = str(hook_data.get("conversation_id") or hook_data.get("generation_id") or "").strip()[:36]
+    raw_conv_id = str(hook_data.get("conversation_id") or "").strip()[:36]
+    parent_conv_id = str(
+        hook_data.get("parent_conversation_id") or hook_data.get("parent_agent_id") or ""
+    ).strip()[:36]
+    conv_id = str(
+        raw_conv_id
+        or parent_conv_id
+        or hook_data.get("generation_id")
+        or hook_data.get("session_id")
+        or ""
+    ).strip()[:36]
     if not conv_id:
         _emit_cursor_allow_json(ev_low)
         return 0
@@ -440,17 +770,66 @@ def main(argv: Optional[List[str]] = None) -> int:
         fallback_cwd = os.getcwd()
     except OSError:
         fallback_cwd = ""
-    first_root = str(roots[0]) if isinstance(roots, list) and roots else fallback_cwd
-    project = os.path.basename(first_root.rstrip("/\\")) or "Cursor"
-    sub_id = str(hook_data.get("subagent_id") or hook_data.get("agent_id") or "").strip()[:24]
+    first_root = ""
+    if isinstance(roots, list):
+        for r_item in roots:
+            if isinstance(r_item, str) and r_item.strip():
+                first_root = r_item.strip()
+                break
+    if not first_root:
+        first_root = fallback_cwd
+    if first_root.lower().startswith("file://"):
+        first_root = urllib.parse.unquote(urllib.parse.urlsplit(first_root).path or first_root[7:])
+    first_root = first_root.rstrip("/\\")
+    base_proj = os.path.basename(first_root)
+    project = (
+        base_proj
+        if (base_proj and not base_proj.endswith(":") and base_proj.lower() not in (".cursor", "cursor"))
+        else "Cursor"
+    )
 
-    if ev_low in ("subagentstop", "subagentstart"):
-        if not sub_id:
-            _emit_cursor_allow_json(ev_low)
-            return 0
+    # Cursor 3.33+ sends parent_tool_call_id + parent_agent_id on subagent tool calls (afterFileEdit / beforeShellExecution)
+    # where conversation_id is the child conversation ID. Match subagent_id / parent_tool_call_id identically!
+    sub_raw = ""
+    sub_keys = (
+        ("parent_tool_call_id", "subagent_id", "agent_id", "task_id", "tool_call_id")
+        if ev_low in ("subagentstart", "subagentstop")
+        else ("parent_tool_call_id", "subagent_id", "agent_id")
+    )
+    for skey in sub_keys:
+        cand = str(hook_data.get(skey) or "").strip()
+        if cand and cand != conv_id and cand != parent_conv_id:
+            sub_raw = cand
+            break
+    if sub_raw and parent_conv_id:
+        conv_id = parent_conv_id
+    elif not sub_raw and parent_conv_id and raw_conv_id and raw_conv_id != parent_conv_id:
+        sub_raw = raw_conv_id
+        conv_id = parent_conv_id
+    sub_id = _norm_sub_id(sub_raw)
+    model_name = str(hook_data.get("subagent_model") or hook_data.get("model") or "").strip()[:64]
+
+    if ev_low == "sessionend":
+        payload = {"id": f"cursor-{conv_id}", "remove": True}
+    elif ev_low in ("subagentstop", "subagentstart"):
         if ev_low == "subagentstop":
-            payload: Dict[str, Any] = {"id": f"cursor-sub-{sub_id}", "remove": True}
+            also_rem: List[str] = []
+            child_cid = str(hook_data.get("child_conversation_id") or "").strip()[:36]
+            if child_cid:
+                also_rem.append(f"cursor-{child_cid}")
+                cn = _norm_sub_id(child_cid)
+                if cn:
+                    also_rem.append(f"cursor-sub-{cn}")
+            if sub_id:
+                payload: Dict[str, Any] = {"id": f"cursor-sub-{sub_id}", "remove": True}
+                if also_rem:
+                    payload["also_remove"] = also_rem
+            else:
+                payload = {"retire_children_of": f"cursor-{conv_id}"}
         else:
+            if not sub_id:
+                _emit_cursor_allow_json(ev_low)
+                return 0
             payload = {
                 "id": f"cursor-sub-{sub_id}",
                 "parent_id": f"cursor-{conv_id}",
@@ -464,8 +843,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "zone": "working",
                 "detail": "Subagent working",
             }
+            if model_name:
+                payload["model"] = model_name
     else:
-        if ev_low == "stop":
+        if ev_low in ("stop", "afteragentresponse"):
             act, zone, det = "idle", "ready", "Ready at HUB"
         elif ev_low == "beforesubmitprompt":
             act, zone, det = "thinking", "briefing", "Thinking"
@@ -479,23 +860,39 @@ def main(argv: Optional[List[str]] = None) -> int:
             zone, det = "working", f"Running {tname}" if tname else "Running MCP tool"
         else:
             act, zone, det = "thinking", "working", "Working"
-        cid = f"cursor-sub-{sub_id}" if sub_id else f"cursor-{conv_id}"
+        is_sub_ev = bool(sub_id and ev_low not in ("stop", "afteragentresponse", "beforesubmitprompt"))
+        cid = f"cursor-sub-{sub_id}" if is_sub_ev else f"cursor-{conv_id}"
+        cap_label = "Cursor" if project == "Cursor" else f"Cursor · {project}"
         payload = {
             "id": cid,
-            "name": (str(hook_data.get("subagent_type") or "Subagent")[:24] if sub_id else f"Cursor · {project}"),
+            "name": (str(hook_data.get("subagent_type") or "Subagent")[:24] if is_sub_ev else cap_label),
             "project": project,
-            "role": "subagent" if sub_id else "captain",
-            "is_subagent": bool(sub_id),
+            "role": "subagent" if is_sub_ev else "captain",
+            "is_subagent": is_sub_ev,
             "source": "cursor",
             "tool": "cursor",
             "activity": act,
             "zone": zone,
             "detail": det,
         }
-        if sub_id:
+        if is_sub_ev:
             payload["parent_id"] = f"cursor-{conv_id}"
         if ev_low == "beforesubmitprompt":
             payload["new_turn"] = True
+        if model_name:
+            payload["model"] = model_name
+        for src_k, dst_k in (
+            ("input_tokens", "total_input_tokens"),
+            ("output_tokens", "total_output_tokens"),
+            ("cache_read_tokens", "total_cache_read_tokens"),
+        ):
+            val = hook_data.get(src_k)
+            if isinstance(val, (int, float)) and val > 0:
+                payload[dst_k] = int(val)
+        inp_t = hook_data.get("input_tokens")
+        if isinstance(inp_t, (int, float)) and inp_t > 0:
+            cr_t = hook_data.get("cache_read_tokens")
+            payload["context_tokens"] = int(inp_t) + (int(cr_t) if isinstance(cr_t, (int, float)) and cr_t > 0 else 0)
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     for p_try in target_ports:

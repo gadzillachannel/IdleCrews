@@ -978,7 +978,9 @@ def _is_real_python_exe(path: str) -> bool:
 
 def _resolve_console_python(python_exe: str = "") -> str:
     """Return a console-capable python executable path (NEVER pythonw.exe, frozen .exe, or WindowsApps stub!)."""
+    import glob
     import shutil
+    import subprocess
 
     cand = (python_exe or ("" if getattr(sys, "frozen", False) else sys.executable) or "").strip()
     if sys.platform == "win32":
@@ -990,8 +992,37 @@ def _resolve_console_python(python_exe: str = "") -> str:
                     return py_console
             elif _is_real_python_exe(cand):
                 return cand
-        found = shutil.which("python") or ""
-        return found if _is_real_python_exe(found) else ""
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            d = d.strip().strip('"')
+            if not d:
+                continue
+            for nm in ("python.exe", "python3.exe"):
+                p = os.path.join(d, nm)
+                if _is_real_python_exe(p):
+                    return p
+        py_launcher = shutil.which("py") or os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "py.exe")
+        if os.path.isfile(py_launcher):
+            try:
+                kw = {"capture_output": True, "text": True, "timeout": 2.0}
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+                r = subprocess.run([py_launcher, "-3", "-c", "import sys; print(sys.executable)"], **kw)
+                if r.returncode == 0:
+                    exe = r.stdout.strip().splitlines()[0].strip() if r.stdout.strip() else ""
+                    if _is_real_python_exe(exe):
+                        return exe
+            except Exception:
+                pass
+        for pat in (
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python", "Python3*", "python.exe"),
+            r"C:\Python3*\python.exe",
+        ):
+            if not pat or pat.startswith("\\"):
+                continue
+            for p in sorted(glob.glob(pat), reverse=True):
+                if _is_real_python_exe(p):
+                    return p
+        return ""
     if _is_real_python_exe(cand):
         return cand
     for name in ("python3", "python"):
@@ -1130,8 +1161,12 @@ def main() -> int:
 
             # 2. Legacy API title sync ONLY when local conversation_summaries.db is absent (adapter reads DB/pbtxt live!)
             if event in ("session_start", "stop"):
-                local_db = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "conversation_summaries.db")
-                if not os.path.isfile(local_db) and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+                home_g = os.path.join(os.path.expanduser("~"), ".gemini")
+                has_local_db = any(
+                    os.path.isfile(os.path.join(home_g, sub, "conversation_summaries.db"))
+                    for sub in ("antigravity", "antigravity-ide", "antigravity-cli")
+                )
+                if not has_local_db and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
                     eff_throttle = (
                         throttle
                         if throttle is not None

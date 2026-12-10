@@ -108,6 +108,10 @@ class _CodexTrack:
     total_cache_read_tokens: int = 0
     tasks_done: int = 0
     color_index: int = 0
+    thread_id: str = ""
+    parent_thread_id: Optional[str] = None
+    is_subagent: bool = False
+    subagent_role: str = ""
 
 
 class CodexCliAdapter(AgentAdapter):
@@ -141,11 +145,17 @@ class CodexCliAdapter(AgentAdapter):
         if not self.sessions_dir.exists():
             return []
         cutoff = now - self.lookback_seconds
+        # Prune old YYYY / MM / DD date folders (>14 days old) so months of Codex archives never stall discovery,
+        # while still picking up multi-day resumed sessions whose file mtime is fresh!
+        try:
+            min_date = datetime.fromtimestamp(max(0.0, now - max(self.lookback_seconds, 14.0 * 86400.0))).date()
+        except (OSError, OverflowError, ValueError):
+            min_date = None
         found: List[Tuple[Path, float, int]] = []
         # Walk max depth 4 (sessions/YYYY/MM/DD/rollout-*.jsonl) safely
-        stack: List[Tuple[Path, int]] = [(self.sessions_dir, 0)]
+        stack: List[Tuple[Path, int, Tuple[int, ...]]] = [(self.sessions_dir, 0, ())]
         while stack:
-            cur, depth = stack.pop()
+            cur, depth, date_parts = stack.pop()
             try:
                 with os.scandir(cur) as it:
                     for ent in it:
@@ -158,11 +168,26 @@ class CodexCliAdapter(AgentAdapter):
                             if mt >= cutoff:
                                 found.append((Path(ent.path), mt, st.st_size))
                         elif ent.is_dir(follow_symlinks=False) and depth < 4:
-                            stack.append((Path(ent.path), depth + 1))
+                            next_parts = date_parts
+                            if min_date is not None and ent.name.isdigit():
+                                num = int(ent.name)
+                                if depth == 0 and len(ent.name) == 4:
+                                    if num < min_date.year:
+                                        continue
+                                    next_parts = (num,)
+                                elif depth == 1 and len(date_parts) == 1 and 1 <= num <= 12:
+                                    if (date_parts[0], num) < (min_date.year, min_date.month):
+                                        continue
+                                    next_parts = (date_parts[0], num)
+                                elif depth == 2 and len(date_parts) == 2 and 1 <= num <= 31:
+                                    if (date_parts[0], date_parts[1], num) < (min_date.year, min_date.month, min_date.day):
+                                        continue
+                                    next_parts = (date_parts[0], date_parts[1], num)
+                            stack.append((Path(ent.path), depth + 1, next_parts))
             except OSError:
                 continue
         found.sort(key=lambda x: x[1], reverse=True)
-        return found[: self.max_sessions * 2]
+        return found[: self.max_sessions * 3]
 
     def _consume_line(self, track: _CodexTrack, raw_line: str, now: float) -> None:
         line = raw_line.strip()
@@ -185,6 +210,24 @@ class CodexCliAdapter(AgentAdapter):
             payload = {}
 
         if ev_type in ("session_meta", "turn_context"):
+            tid = payload.get("id")
+            if isinstance(tid, str) and tid.strip():
+                track.thread_id = tid.strip()[:64]
+            src_obj = payload.get("source")
+            if isinstance(src_obj, dict):
+                sub_obj = src_obj.get("subagent")
+                if isinstance(sub_obj, dict):
+                    track.is_subagent = True
+                    ts_obj = sub_obj.get("thread_spawn")
+                    if isinstance(ts_obj, dict):
+                        ptid = ts_obj.get("parent_thread_id")
+                        if isinstance(ptid, str) and ptid.strip():
+                            track.parent_thread_id = ptid.strip()[:64]
+                        srole = ts_obj.get("agent_role") or ts_obj.get("agent_nickname")
+                        if isinstance(srole, str) and srole.strip():
+                            track.subagent_role = srole.strip()[:24]
+            elif str(payload.get("thread_source") or "").strip().lower() == "subagent":
+                track.is_subagent = True
             cwd = payload.get("cwd")
             if isinstance(cwd, str) and cwd.strip():
                 base = cwd.strip().rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
@@ -208,6 +251,12 @@ class CodexCliAdapter(AgentAdapter):
                 track.last_user_input_at = ts
                 track.turn_steps = 1
                 track.updated_at = max(track.updated_at, ts)
+            elif ptype == "task_started":
+                track.zone = "working"
+                track.activity = "thinking"
+                track.raw_detail = "Thinking"
+                track.turn_started_at = ts
+                track.updated_at = max(track.updated_at, ts)
             elif ptype in ("task_complete", "turn_complete", "turn_aborted"):
                 if track.zone != "ready" and ptype != "turn_aborted":
                     track.tasks_done += 1
@@ -215,12 +264,22 @@ class CodexCliAdapter(AgentAdapter):
                 track.activity = "idle"
                 track.raw_detail = "Finished & ready at hub"
                 track.updated_at = max(track.updated_at, ts)
+            elif ptype in ("exec_approval_request", "apply_patch_approval_request"):
+                track.zone = "working"
+                track.activity = "waiting"
+                track.raw_detail = "Waiting for your choice"
+                track.updated_at = max(track.updated_at, ts)
             elif ptype in ("exec_command_begin", "patch_apply_begin"):
                 track.zone = "working"
                 track.activity = "coding" if "patch" in ptype else "terminal"
                 track.raw_detail = "Applying patch" if "patch" in ptype else "Running command"
                 track.turn_steps += 1
                 track.updated_at = max(track.updated_at, ts)
+            elif ptype in ("exec_command_end", "patch_apply_end"):
+                if track.zone == "working":
+                    track.activity = "thinking"
+                    track.raw_detail = "Thinking"
+                    track.updated_at = max(track.updated_at, ts)
             elif ptype in ("agent_reasoning", "agent_message"):
                 track.zone = "working"
                 track.activity = "thinking"
@@ -302,7 +361,7 @@ class CodexCliAdapter(AgentAdapter):
         try:
             with track.path.open("rb") as fh:
                 if track.offset == 0 and size > 262_144:
-                    hb = fh.read(16384)
+                    hb = fh.read(65536)
                     hnl = hb.rfind(b"\n")
                     if hnl != -1:
                         head_meta = hb[: hnl + 1]
@@ -392,8 +451,16 @@ class CodexCliAdapter(AgentAdapter):
                     del self._tracks[cid]
                     continue
                 mt = min(st.st_mtime, now)
-                if st.st_size != tr.last_size or mt > tr.last_mtime:
+                if st.st_size != tr.offset or mt > tr.last_mtime:
                     self._read_incremental(tr, st.st_size, mt, now)
+
+        thread_to_crew: Dict[str, str] = {}
+        active_caps = set()
+        for tr in self._tracks.values():
+            if not tr.is_subagent:
+                active_caps.add(tr.crew_id)
+                if tr.thread_id:
+                    thread_to_crew[tr.thread_id] = tr.crew_id
 
         crews: List[CrewMember] = []
         for tr in sorted(self._tracks.values(), key=lambda x: x.updated_at, reverse=True):
@@ -412,22 +479,39 @@ class CodexCliAdapter(AgentAdapter):
                 tr.activity = "idle"
                 tr.raw_detail = raw_detail
 
-            raw_name = tr.title or f"Codex · {tr.project}"
+            parent_cid: Optional[str] = None
+            if tr.is_subagent:
+                if zone == "ready" and age > 25.0:
+                    continue
+                if tr.parent_thread_id:
+                    parent_cid = thread_to_crew.get(tr.parent_thread_id)
+                if parent_cid is None or parent_cid not in active_caps:
+                    continue
+                parent_tr = self._tracks.get(parent_cid)
+                if parent_tr is not None and parent_tr.project:
+                    tr.project = parent_tr.project
+
+            role_str = "subagent" if tr.is_subagent else "captain"
+            raw_name = (
+                (tr.subagent_role or tr.title or "Subagent")
+                if tr.is_subagent
+                else (tr.title or f"Codex · {tr.project}")
+            )
             safe_proj = self.privacy.sanitize_project(tr.project)
             safe_name = self.privacy.sanitize_session_name(
                 session_id=tr.crew_id,
                 raw_title=raw_name,
                 project=tr.project,
-                is_subagent=False,
-                role="captain",
+                is_subagent=tr.is_subagent,
+                role=role_str,
                 expanded=False,
             )
             safe_full = self.privacy.sanitize_session_name(
                 session_id=tr.crew_id,
                 raw_title=raw_name,
                 project=tr.project,
-                is_subagent=False,
-                role="captain",
+                is_subagent=tr.is_subagent,
+                role=role_str,
                 expanded=True,
             )
             safe_detail = self.privacy.sanitize_detail(activity, raw_detail)
@@ -438,7 +522,9 @@ class CodexCliAdapter(AgentAdapter):
                     name=safe_name,
                     full_name=safe_full,
                     project=safe_proj,
-                    role="captain",
+                    role=role_str,
+                    parent_id=parent_cid,
+                    is_subagent=tr.is_subagent,
                     activity=activity,
                     zone=zone,
                     detail=safe_detail,
@@ -451,13 +537,15 @@ class CodexCliAdapter(AgentAdapter):
                     total_input_tokens=tr.total_input_tokens,
                     total_output_tokens=tr.total_output_tokens,
                     total_cache_read_tokens=tr.total_cache_read_tokens,
-                    model=tr.model,
+                    model=self.privacy.sanitize_model(tr.model),
                     tasks_done=tr.tasks_done,
                     updated_at=tr.updated_at,
                 )
             )
 
-        working_caps = [c for c in crews if c.zone != "ready"]
-        ready_caps = [c for c in crews if c.zone == "ready"]
-        keep = working_caps[: self.max_sessions] + ready_caps[: max(self.min_keep_ready, self.max_sessions - len(working_caps))]
+        working_caps = [c for c in crews if not c.is_subagent and c.zone != "ready"]
+        ready_caps = [c for c in crews if not c.is_subagent and c.zone == "ready"]
+        kept_caps = working_caps[: self.max_sessions] + ready_caps[: max(self.min_keep_ready, self.max_sessions - len(working_caps))]
+        keep_ids = {c.id for c in kept_caps}
+        keep = [c for c in crews if (c.id in keep_ids) or (c.is_subagent and c.parent_id in keep_ids)]
         return keep, []

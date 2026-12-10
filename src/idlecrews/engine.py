@@ -14,6 +14,7 @@ from idlecrews.adapters.antigravity import AntigravityAdapter
 from idlecrews.adapters.claude_code import ClaudeCodeAdapter
 from idlecrews.adapters.codex_cli import CodexCliAdapter
 from idlecrews.adapters.demo import DemoAdapter
+from idlecrews.adapters.lmstudio_chat import LMStudioChatAdapter
 from idlecrews.adapters.local_ai import LocalAIAdapter
 from idlecrews.adapters.webhook import WebhookAdapter
 from idlecrews.i18n import SUPPORTED_LANGS, resolve_language
@@ -38,6 +39,7 @@ class WorldEngine:
         self.live_adapter = AntigravityAdapter(privacy=self.privacy)
         self.claude_code_adapter = ClaudeCodeAdapter(privacy=self.privacy)
         self.codex_cli_adapter = CodexCliAdapter(privacy=self.privacy)
+        self.lmstudio_chat_adapter = LMStudioChatAdapter(privacy=self.privacy)
         self.local_ai_adapter = LocalAIAdapter(privacy=self.privacy)
         self.webhook_adapter = WebhookAdapter(privacy=self.privacy)
         self.demo_adapter = DemoAdapter(privacy=self.privacy)
@@ -236,14 +238,16 @@ class WorldEngine:
 
     def get_detected_tools(self) -> Dict[str, Any]:
         """Read-only environment summary of installed AI tools & active local GPU servers."""
-        ag_installed = bool(self.live_adapter.brain_dir.exists() or self.live_adapter.brain_dir.parent.exists())
+        ag_dirs = getattr(self.live_adapter, "brain_dirs", None) or [self.live_adapter.brain_dir]
+        ag_installed = any(d.exists() or d.parent.exists() for d in ag_dirs)
         claude_installed = self.claude_code_adapter.is_installed()
         codex_installed = self.codex_cli_adapter.is_installed()
         cursor_hooks_file = Path.home() / ".cursor" / "hooks.json"
         cursor_hook_installed = False
         try:
             if cursor_hooks_file.is_file():
-                cursor_hook_installed = "cursor_hook.py" in cursor_hooks_file.read_text(encoding="utf-8", errors="ignore")
+                htxt = cursor_hooks_file.read_text(encoding="utf-8", errors="ignore")
+                cursor_hook_installed = ("cursor_hook.py" in htxt) or ("cursor_hook.ps1" in htxt)
         except OSError:
             cursor_hook_installed = False
         local_servers = self.local_ai_adapter.get_detected_servers()
@@ -251,16 +255,19 @@ class WorldEngine:
             {"id": "antigravity", "label": "Antigravity", "active": ag_installed},
             {"id": "claude_code", "label": "Claude Code", "active": claude_installed},
             {"id": "codex_cli", "label": "Codex CLI", "active": codex_installed},
-            {"id": "cursor", "label": "Cursor Hook", "active": cursor_hook_installed},
+            {"id": "cursor", "label": "Grok Build (Cursor)", "active": cursor_hook_installed},
             {"id": "comfyui", "label": "ComfyUI", "active": "comfyui" in local_servers},
             {"id": "sd_webui", "label": "SD Forge", "active": "sd_webui" in local_servers},
             {"id": "ollama", "label": "Ollama", "active": "ollama" in local_servers},
-            {"id": "lmstudio", "label": "LM Studio", "active": "lmstudio" in local_servers},
+            {"id": "lmstudio", "label": "LM Studio", "active": ("lmstudio" in local_servers) or self.lmstudio_chat_adapter.is_installed()},
         ]
         if "koboldcpp" in local_servers:
             tools.append({"id": "koboldcpp", "label": "KoboldCPP", "active": True})
         if "llamacpp" in local_servers:
             tools.append({"id": "llamacpp", "label": "llama.cpp", "active": True})
+        from idlecrews.paths import is_frozen
+        import sys as _sys
+
         return {
             "ok": True,
             "tools": tools,
@@ -268,6 +275,8 @@ class WorldEngine:
             "claude_code": claude_installed,
             "codex_cli": codex_installed,
             "cursor": cursor_hook_installed,
+            "platform": _sys.platform,
+            "frozen": is_frozen(),
             "local_ai_servers": local_servers,
             "active_sources": dict(self._last_source_counts),
         }
@@ -298,9 +307,17 @@ class WorldEngine:
             merged_by_id: Dict[str, Any] = {c.id: c for c in crews}
             all_pulses = list(new_pulses)
 
-            for sub_ad in (self.claude_code_adapter, self.codex_cli_adapter, self.local_ai_adapter):
+            for sub_ad in (self.claude_code_adapter, self.codex_cli_adapter, self.lmstudio_chat_adapter, self.local_ai_adapter):
                 s_crews, s_pulses = sub_ad.poll(now_arg)
                 for c in s_crews:
+                    if self.webhook_adapter.is_recently_removed(c.id, c.updated_at, now=wall_now):
+                        continue
+                    if (
+                        c.is_subagent
+                        and c.parent_id
+                        and self.webhook_adapter.is_recently_removed(c.parent_id, c.updated_at, now=wall_now)
+                    ):
+                        continue
                     merged_by_id[c.id] = c
                 if s_pulses:
                     all_pulses.extend(s_pulses)
@@ -309,8 +326,14 @@ class WorldEngine:
             for c in wh_crews:
                 existing = merged_by_id.get(c.id)
                 if existing is not None:
-                    # Merge: keep richer transcript tokens/model/progress/title if webhook has defaults, while letting fresher hook win status!
-                    if c.updated_at >= existing.updated_at:
+                    # Merge: keep richer transcript tokens/model/progress/counters/title if webhook has defaults,
+                    # while letting fresher hook win status — and never override a decayed native ready state with stale working!
+                    stale_wh_override = (
+                        existing.zone == "ready"
+                        and c.zone == "working"
+                        and (wall_now - c.updated_at) > 300.0
+                    )
+                    if c.updated_at >= existing.updated_at and not stale_wh_override:
                         if not c.context_tokens and existing.context_tokens:
                             c.context_tokens = existing.context_tokens
                         if not c.total_input_tokens and existing.total_input_tokens:
@@ -325,7 +348,18 @@ class WorldEngine:
                             c.progress_pct = existing.progress_pct
                             c.progress_done = existing.progress_done
                             c.progress_total = existing.progress_total
-                        if c.name.startswith("Claude · ") and existing.name and not existing.name.startswith("Claude · "):
+                        c.tasks_done = max(c.tasks_done, existing.tasks_done)
+                        c.turn_steps = max(c.turn_steps, existing.turn_steps)
+                        if existing.turn_started_at and (not c.turn_started_at or c.turn_started_at > existing.turn_started_at):
+                            c.turn_started_at = existing.turn_started_at
+                        if existing.last_user_input_at and existing.last_user_input_at > c.last_user_input_at:
+                            c.last_user_input_at = existing.last_user_input_at
+                        if (
+                            (c.name.startswith("Claude · ") or c.name == "Subagent")
+                            and existing.name
+                            and not existing.name.startswith("Claude · ")
+                            and existing.name != "Subagent"
+                        ):
                             c.name = existing.name
                             c.full_name = existing.full_name
                         merged_by_id[c.id] = c

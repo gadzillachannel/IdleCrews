@@ -149,6 +149,28 @@ class _ClaudeTrack:
     color_index: int = 0
     pending_tool_ids: Dict[str, str] = field(default_factory=dict)
     seen_msg_usage: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+    tasks_map: Dict[str, str] = field(default_factory=dict)
+    task_seq: int = 0
+    saw_assistant_text: bool = False
+
+
+def _is_utility_sidechain_name(fname: str) -> bool:
+    low = fname.lower()
+    return low.startswith(("agent-acompact-", "agent-aprompt_suggestion-"))
+
+
+def _read_subagent_meta_type(jsonl_path: Path) -> str:
+    meta_path = jsonl_path.with_suffix(".meta.json")
+    if not meta_path.is_file():
+        return ""
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8", errors="ignore"))
+        if isinstance(data, dict):
+            at = str(data.get("agentType") or data.get("subagent_type") or "").strip()
+            return at[:24]
+    except Exception:
+        pass
+    return ""
 
 
 def _safe_nonneg_int(val: object, default: int = 0) -> int:
@@ -223,11 +245,16 @@ class ClaudeCodeAdapter(AgentAdapter):
                         with os.scandir(p_ent.path) as ent_it:
                             for ent in ent_it:
                                 if ent.is_file(follow_symlinks=False) and ent.name.endswith(".jsonl"):
+                                    if _is_utility_sidechain_name(ent.name):
+                                        continue
                                     try:
                                         st = ent.stat(follow_symlinks=False)
                                     except OSError:
                                         continue
                                     clamped_mt = min(st.st_mtime, now)
+                                    if ent.name.lower().startswith("agent-"):
+                                        # Legacy Claude Code root-level sidechain file — skip as captain
+                                        continue
                                     if clamped_mt >= cutoff:
                                         captains.append((Path(ent.path), clamped_mt, st.st_size, False, None))
                                 elif ent.is_dir(follow_symlinks=False):
@@ -237,7 +264,11 @@ class ClaudeCodeAdapter(AgentAdapter):
                                         try:
                                             with os.scandir(sub_dir) as sub_it:
                                                 for s_ent in sub_it:
-                                                    if s_ent.is_file(follow_symlinks=False) and s_ent.name.endswith(".jsonl"):
+                                                    if (
+                                                        s_ent.is_file(follow_symlinks=False)
+                                                        and s_ent.name.endswith(".jsonl")
+                                                        and not _is_utility_sidechain_name(s_ent.name)
+                                                    ):
                                                         try:
                                                             sst = s_ent.stat(follow_symlinks=False)
                                                         except OSError:
@@ -282,6 +313,11 @@ class ClaudeCodeAdapter(AgentAdapter):
             summ = str(ev.get("summary") or "").strip()
             if summ:
                 track.title = summ[:80]
+            return
+        if ev_type == "ai-title":
+            ait = str(ev.get("aiTitle") or ev.get("title") or "").strip()
+            if ait:
+                track.title = ait[:80]
             return
 
         if ev_type == "user":
@@ -332,6 +368,13 @@ class ClaudeCodeAdapter(AgentAdapter):
 
             if not text_snip or ev.get("isMeta") is True or _is_system_xml_block(text_snip):
                 return
+            if text_snip.startswith("[Request interrupted by user"):
+                track.pending_tool_ids.clear()
+                track.zone = "ready"
+                track.activity = "idle"
+                track.raw_detail = "Finished & ready at hub"
+                track.updated_at = max(track.updated_at, ts)
+                return
             if not track.title:
                 first_line = text_snip.splitlines()[0].strip()
                 if first_line and not first_line.startswith("<"):
@@ -343,6 +386,7 @@ class ClaudeCodeAdapter(AgentAdapter):
             track.last_user_input_at = ts
             track.updated_at = max(track.updated_at, ts)
             track.turn_steps = 1
+            track.saw_assistant_text = False
             track.pending_tool_ids.clear()
             return
 
@@ -419,7 +463,8 @@ class ClaudeCodeAdapter(AgentAdapter):
                     track.last_tool_at = ts
                     track.updated_at = max(track.updated_at, ts)
                     tinput = blk.get("input")
-                    if tname.lower() == "todowrite" and isinstance(tinput, dict):
+                    tlow = tname.lower()
+                    if tlow == "todowrite" and isinstance(tinput, dict):
                         todos = tinput.get("todos")
                         if isinstance(todos, list) and todos:
                             done_c = sum(
@@ -432,6 +477,36 @@ class ClaudeCodeAdapter(AgentAdapter):
                             track.raw_detail = f"Updating plan ({done_c}/{len(todos)})"
                         else:
                             track.raw_detail = "Planning steps"
+                    elif tlow in ("taskcreate", "taskupdate") and isinstance(tinput, dict):
+                        if tlow == "taskcreate":
+                            track.task_seq += 1
+                            tid_k = str(
+                                tinput.get("taskId")
+                                or tinput.get("id")
+                                or str(track.task_seq)
+                            )
+                            track.tasks_map[tid_k] = str(tinput.get("status") or "pending").lower()
+                        else:
+                            tid_k = str(
+                                tinput.get("taskId")
+                                or tinput.get("id")
+                                or ""
+                            )
+                            st_val = str(tinput.get("status") or "").lower()
+                            if tid_k:
+                                if st_val == "deleted":
+                                    track.tasks_map.pop(tid_k, None)
+                                elif st_val:
+                                    track.tasks_map[tid_k] = st_val
+                        tot_t = len(track.tasks_map)
+                        if tot_t > 0:
+                            done_t = sum(1 for v in track.tasks_map.values() if v == "completed")
+                            track.progress_done = done_t
+                            track.progress_total = tot_t
+                            track.progress_pct = max(0.0, min(1.0, done_t / max(1, tot_t)))
+                            track.raw_detail = f"Updating plan ({done_t}/{tot_t})"
+                        else:
+                            track.raw_detail = "Planning steps"
                     elif act == "waiting":
                         track.raw_detail = "Waiting for your choice"
                     else:
@@ -440,6 +515,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                     saw_thinking = True
                 elif btype == "text" and str(blk.get("text") or "").strip():
                     saw_text = True
+                    track.saw_assistant_text = True
 
             stop_reason = str(msg.get("stop_reason") or "").lower()
             track.updated_at = max(track.updated_at, ts)
@@ -526,10 +602,15 @@ class ClaudeCodeAdapter(AgentAdapter):
                 hcwd = hev.get("cwd")
                 if isinstance(hcwd, str) and hcwd.strip():
                     track.project = _project_from_cwd(hcwd, track.path.parent.name)
-                if str(hev.get("type") or "").lower() == "summary":
+                hev_t = str(hev.get("type") or "").lower()
+                if hev_t == "summary":
                     hs = str(hev.get("summary") or "").strip()
                     if hs:
                         track.title = hs[:80]
+                elif hev_t == "ai-title":
+                    ha = str(hev.get("aiTitle") or hev.get("title") or "").strip()
+                    if ha:
+                        track.title = ha[:80]
         if not valid:
             return
         for raw_line in valid.decode("utf-8", errors="replace").split("\n"):
@@ -554,6 +635,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                     parent_cid = f"claude-{parent_sid[:36]}" if (is_sub and parent_sid) else None
                     parent_tr = self._tracks.get(parent_cid) if parent_cid else None
                     init_proj = parent_tr.project if parent_tr is not None else _project_from_cwd("", proj_dir_name)
+                    init_title = _read_subagent_meta_type(fpath) if is_sub else ""
                     tr = _ClaudeTrack(
                         crew_id=cid,
                         raw_session_id=raw_sid,
@@ -561,6 +643,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                         is_subagent=is_sub,
                         parent_crew_id=parent_cid,
                         project=init_proj,
+                        title=init_title,
                         role="subagent" if is_sub else "captain",
                         color_index=_stable_color(cid),
                         updated_at=mtime,
@@ -582,7 +665,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                     del self._tracks[cid]
                     continue
                 mt = min(st.st_mtime, now)
-                if st.st_size != tr.last_size or mt > tr.last_mtime:
+                if st.st_size != tr.offset or mt > tr.last_mtime:
                     self._read_incremental(tr, st.st_size, mt, now)
 
         crews: List[CrewMember] = []
@@ -599,7 +682,12 @@ class ClaudeCodeAdapter(AgentAdapter):
             if zone == "briefing" and (now - tr.last_user_input_at) >= 2.2:
                 zone = "working"
                 tr.zone = "working"
-            if zone == "working" and age > self.idle_decay_seconds:
+            eff_decay = (
+                45.0
+                if (tr.is_subagent and tr.saw_assistant_text and not tr.pending_tool_ids)
+                else self.idle_decay_seconds
+            )
+            if zone == "working" and age > eff_decay:
                 zone = "ready"
                 activity = "idle"
                 raw_detail = "Finished & ready at hub"
@@ -620,7 +708,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                 if parent_proj:
                     tr.project = parent_proj
 
-            raw_name = tr.title or f"Claude · {tr.project}"
+            raw_name = tr.title or ("Subagent" if tr.is_subagent else f"Claude · {tr.project}")
             safe_proj = self.privacy.sanitize_project(tr.project)
             safe_name = self.privacy.sanitize_session_name(
                 session_id=tr.crew_id,
@@ -664,7 +752,7 @@ class ClaudeCodeAdapter(AgentAdapter):
                     total_input_tokens=tr.total_input_tokens,
                     total_output_tokens=tr.total_output_tokens,
                     total_cache_read_tokens=tr.total_cache_read_tokens,
-                    model=tr.model,
+                    model=self.privacy.sanitize_model(tr.model),
                     tasks_done=tr.tasks_done,
                     updated_at=tr.updated_at,
                 )

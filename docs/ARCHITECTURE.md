@@ -16,6 +16,7 @@ Decoupling **collection**, **state/privacy**, and **rendering** keeps core web p
 |  - antigravity.py : Read-only incremental transcript.jsonl tailer |
 |  - claude_code.py : Read-only ~/.claude/projects/*/*.jsonl tailer |
 |  - codex_cli.py   : Read-only ~/.codex/sessions/**/*.jsonl tailer |
+|  - lmstudio_chat.py: Read-only ~/.lmstudio/conversations watcher  |
 |  - local_ai.py    : Zero-stall localhost port + API probe         |
 |                     (ComfyUI :8188/:8000, SD Forge :7860, Ollama, |
 |                      LM Studio, KoboldCPP, llama.cpp)             |
@@ -128,6 +129,7 @@ IdleCrews/
 │       ├── antigravity.py
 │       ├── claude_code.py
 │       ├── codex_cli.py
+│       ├── lmstudio_chat.py
 │       ├── local_ai.py
 │       ├── webhook.py
 │       └── demo.py

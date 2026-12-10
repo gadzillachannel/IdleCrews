@@ -9,9 +9,9 @@ Detects local GPU AI servers with zero VRAM, zero AI tokens, and zero subprocess
     * ComfyUI Portable (:8188) & Desktop (:8000) -> /queue (4 MB limit)
     * Automatic1111 / SD WebUI Forge (:7860)     -> /sdapi/v1/progress (real step %!)
     * Ollama (:11434 or OLLAMA_HOST)             -> /api/ps + /api/tags
-    * LM Studio (:1234)                          -> /api/v0/models (404-only /v1/models fallback)
-    * KoboldCPP (:5001)                          -> /api/v1/model
-    * llama.cpp llama-server (:8080)             -> /props + /health
+    * LM Studio (:1234)                          -> /api/v1/models (v0.4+ loaded_instances), /api/v0/models, /v1/models
+    * KoboldCPP (:5001)                          -> /api/v1/model + /api/extra/generate/check
+    * llama.cpp llama-server (:8080)             -> /props + /slots
 - Keeps a resting standby crew in `zone="ready"` while a confirmed server stays open so local
   AI users never hit an empty "No active AI sessions yet" screen between renders!
 """
@@ -215,7 +215,7 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), 
 _HTTP_TLS = threading.local()
 
 
-def _http_get_json(url: str, timeout: float = 1.15, max_bytes: int = 524288) -> Optional[dict]:
+def _http_get_json(url: str, timeout: float = 1.15, max_bytes: int = 524288) -> Optional[Any]:
     _HTTP_TLS.status = 0
     deadline = time.monotonic() + max(0.3, float(timeout)) + 0.35
     try:
@@ -231,7 +231,7 @@ def _http_get_json(url: str, timeout: float = 1.15, max_bytes: int = 524288) -> 
                     break
                 buf.extend(chunk)
             parsed = json.loads(buf.decode("utf-8", errors="ignore"))
-            return parsed if isinstance(parsed, dict) else None
+            return parsed if isinstance(parsed, (dict, list)) else None
     except urllib.error.HTTPError as exc:
         _HTTP_TLS.status = int(getattr(exc, "code", 400) or 400)
         try:
@@ -252,7 +252,7 @@ def _http_get_json_loopback(
     host: str = "127.0.0.1",
     timeout: float = 1.15,
     max_bytes: int = 524288,
-) -> Optional[dict]:
+) -> Optional[Any]:
     fam_map = getattr(_HTTP_TLS, "port_families", None)
     fams = fam_map.get(port) if isinstance(fam_map, dict) else None
     if fams and host not in fams and _http_get_json is _DEFAULT_HTTP_GET_JSON:
@@ -399,6 +399,8 @@ class LocalAIAdapter(AgentAdapter):
         self._probing: bool = False
         self._probe_gen: int = 0
         self._detected_servers: Dict[str, Dict[str, Any]] = {}
+        self._comfy_history_primed: bool = False
+        self._comfy_last_history_id: str = ""
 
     def get_detected_servers(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
@@ -413,6 +415,12 @@ class LocalAIAdapter(AgentAdapter):
             servers_meta: Dict[str, Dict[str, Any]] = {}
 
             # 1. ComfyUI Portable (:8188 / custom) OR ComfyUI Desktop (:8000)
+            with self._lock:
+                comfy_hist_primed = self._comfy_history_primed
+                comfy_last_hist_id = self._comfy_last_history_id
+                prev_comfy_job = self._workers["local-comfyui"].last_job_id if "local-comfyui" in self._workers else ""
+            new_comfy_hist_primed: Optional[bool] = None
+            new_comfy_last_hist_id: Optional[str] = None
             comfy_ports = [p for p in (self.comfyui_port, self.comfyui_desktop_port) if p > 0 and p in open_ports]
             if comfy_ports:
                 comfy_confirmed = False
@@ -431,6 +439,9 @@ class LocalAIAdapter(AgentAdapter):
                                 job_id = ""
                                 if running and isinstance(running[0], (list, tuple)) and len(running[0]) >= 2:
                                     job_id = str(running[0][1] or "")
+                                new_comfy_hist_primed = True
+                                if job_id:
+                                    new_comfy_last_hist_id = job_id
                                 wname = f"ComfyUI · {hint}" if hint else "ComfyUI · GPU"
                                 if pending:
                                     detail = f"GPU {len(running)} active (+{len(pending)} q)"
@@ -448,14 +459,62 @@ class LocalAIAdapter(AgentAdapter):
                                     "job_id": job_id,
                                 }
                             else:
-                                detected_standby["local-comfyui"] = {
-                                    "name": "ComfyUI",
-                                    "detail": "Local GPU standby",
-                                    "tool": "comfyui",
-                                    "project": "ComfyUI",
-                                    "role": "artist",
-                                    "color_index": 1,
-                                }
+                                # Catch sub-3s Turbo jobs that started and finished between /queue polls via /history?max_items=1
+                                fast_job_info: Optional[Dict[str, Any]] = None
+                                hist = _http_get_json_loopback(cport, "/history?max_items=1", timeout=0.9, max_bytes=4_194_304)
+                                if isinstance(hist, dict):
+                                    latest_hid = ""
+                                    latest_entry: Any = None
+                                    if hist:
+                                        best_num = -1
+                                        for hk, hv in hist.items():
+                                            if not (isinstance(hv, dict) and isinstance(hv.get("prompt"), list) and len(hv["prompt"]) >= 2):
+                                                continue
+                                            hnum = -1
+                                            try:
+                                                hnum = int(hv["prompt"][0])
+                                            except (TypeError, ValueError):
+                                                hnum = -1
+                                            if hnum >= best_num:
+                                                best_num = hnum
+                                                latest_hid = str(hk or "")
+                                                latest_entry = hv
+                                    new_comfy_hist_primed = True
+                                    if not comfy_hist_primed:
+                                        new_comfy_last_hist_id = latest_hid
+                                    elif latest_hid and latest_hid != comfy_last_hist_id and latest_hid != prev_comfy_job:
+                                        new_comfy_last_hist_id = latest_hid
+                                        h_status = latest_entry.get("status") if isinstance(latest_entry, dict) else None
+                                        is_failed = isinstance(h_status, dict) and (
+                                            str(h_status.get("status_str") or "").lower() == "error"
+                                            or h_status.get("completed") is False
+                                        )
+                                        if not is_failed:
+                                            h_prompt = latest_entry.get("prompt") if isinstance(latest_entry, dict) else None
+                                            hint = _extract_comfyui_model_hint([h_prompt]) if isinstance(h_prompt, list) else ""
+                                            wname = f"ComfyUI · {hint}" if hint else "ComfyUI · GPU"
+                                            fast_job_info = {
+                                                "name": wname,
+                                                "detail": "GPU job completed",
+                                                "tool": "comfyui",
+                                                "project": "ComfyUI",
+                                                "activity": "generating",
+                                                "role": "artist",
+                                                "color_index": 1,
+                                                "model": hint,
+                                                "job_id": latest_hid,
+                                            }
+                                if fast_job_info is not None:
+                                    detected_active["local-comfyui"] = fast_job_info
+                                else:
+                                    detected_standby["local-comfyui"] = {
+                                        "name": "ComfyUI",
+                                        "detail": "Local GPU standby",
+                                        "tool": "comfyui",
+                                        "project": "ComfyUI",
+                                        "role": "artist",
+                                        "color_index": 1,
+                                    }
                             break
                     except Exception:
                         pass
@@ -464,6 +523,8 @@ class LocalAIAdapter(AgentAdapter):
                     pass
             else:
                 confirmed_closed.add("local-comfyui")
+                new_comfy_hist_primed = False
+                new_comfy_last_hist_id = ""
 
             # 2. Automatic1111 / SD WebUI Forge (:7860) -> REAL step progress via /sdapi/v1/progress (or Gradio /config standby if --api omitted!)
             if self.sdwebui_port > 0 and self.sdwebui_port in open_ports:
@@ -518,7 +579,7 @@ class LocalAIAdapter(AgentAdapter):
                             gcfg = _http_get_json_loopback(self.sdwebui_port, "/config", timeout=0.9, max_bytes=4_194_304)
                             is_sd_gradio = False
                             if isinstance(gcfg, dict) and isinstance(gcfg.get("components"), list):
-                                blob = str(gcfg.get("title") or "").lower() + " " + str(gcfg.get("components")[:12]).lower()
+                                blob = str(gcfg.get("title") or "").lower() + " " + str(gcfg.get("components")[:80]).lower()
                                 is_sd_gradio = any(k in blob for k in ("stable diffusion", "forge", "txt2img", "img2img", "sd_model_checkpoint"))
                             if is_sd_gradio:
                                 self._sd_gradio_ok_until = now_m + 30.0
@@ -580,20 +641,26 @@ class LocalAIAdapter(AgentAdapter):
             else:
                 confirmed_closed.add("local-ollama")
 
-            # 4. LM Studio (:1234) — only fall back to /v1/models on HTTP 404/405 (NEVER on timeout!)
+            # 4. LM Studio (:1234) — prefer native v0.4+ /api/v1/models (exact loaded_instances), then legacy /api/v0/models, then /v1/models
             if self.lmstudio_port > 0 and self.lmstudio_port in open_ports:
                 try:
-                    ms = _http_get_json_loopback(self.lmstudio_port, "/api/v0/models", timeout=1.15)
-                    v0_status = int(getattr(_HTTP_TLS, "status", 0) or 0)
-                    if isinstance(ms, dict) and isinstance(ms.get("data"), list):
+                    lm_handled = False
+                    v1n = _http_get_json_loopback(self.lmstudio_port, "/api/v1/models", timeout=1.15)
+                    v1n_status = int(getattr(_HTTP_TLS, "status", 0) or 0)
+                    if isinstance(v1n, dict) and isinstance(v1n.get("models"), list):
+                        lm_handled = True
                         servers_meta["lmstudio"] = {"port": self.lmstudio_port, "running": True}
-                        items = ms.get("data") or []
+                        items = v1n.get("models") or []
                         loaded = [
                             m for m in items
-                            if isinstance(m, dict) and str(m.get("state") or "").lower() == "loaded"
+                            if isinstance(m, dict)
+                            and isinstance(m.get("loaded_instances"), list)
+                            and len(m.get("loaded_instances") or []) > 0
                         ]
                         if loaded:
-                            mname = _short_model_label(loaded[0].get("id") or "LLM")
+                            mname = _short_model_label(
+                                loaded[0].get("display_name") or loaded[0].get("key") or loaded[0].get("id") or "LLM"
+                            )
                             wname = f"LM · {mname}" if mname else "LM Studio"
                             detected_active["local-lmstudio"] = {
                                 "name": wname,
@@ -614,17 +681,24 @@ class LocalAIAdapter(AgentAdapter):
                                 "role": "gpu",
                                 "color_index": 0,
                             }
-                    elif v0_status in (404, 405) or (_http_get_json is not _DEFAULT_HTTP_GET_JSON):
-                        v1 = _http_get_json_loopback(self.lmstudio_port, "/v1/models", timeout=1.15)
-                        if isinstance(v1, dict) and isinstance(v1.get("data"), list):
+
+                    if not lm_handled and (v1n_status in (404, 405) or (_http_get_json is not _DEFAULT_HTTP_GET_JSON)):
+                        ms = _http_get_json_loopback(self.lmstudio_port, "/api/v0/models", timeout=1.15)
+                        v0_status = int(getattr(_HTTP_TLS, "status", 0) or 0)
+                        if isinstance(ms, dict) and isinstance(ms.get("data"), list):
+                            lm_handled = True
                             servers_meta["lmstudio"] = {"port": self.lmstudio_port, "running": True}
-                            v1_items = [m for m in (v1.get("data") or []) if isinstance(m, dict) and m.get("id")]
-                            if v1_items:
-                                mname = _short_model_label(v1_items[0].get("id") or "LLM")
+                            items = ms.get("data") or []
+                            loaded = [
+                                m for m in items
+                                if isinstance(m, dict) and str(m.get("state") or "").lower() == "loaded"
+                            ]
+                            if loaded:
+                                mname = _short_model_label(loaded[0].get("id") or "LLM")
                                 wname = f"LM · {mname}" if mname else "LM Studio"
                                 detected_active["local-lmstudio"] = {
                                     "name": wname,
-                                    "detail": f"Local model loaded ({len(v1_items)})",
+                                    "detail": f"Local model loaded ({len(loaded)})",
                                     "tool": "lmstudio",
                                     "project": "LM Studio",
                                     "activity": "local_ai",
@@ -641,12 +715,39 @@ class LocalAIAdapter(AgentAdapter):
                                     "role": "gpu",
                                     "color_index": 0,
                                 }
+                        elif v0_status in (404, 405) or (_http_get_json is not _DEFAULT_HTTP_GET_JSON):
+                            v1 = _http_get_json_loopback(self.lmstudio_port, "/v1/models", timeout=1.15)
+                            if isinstance(v1, dict) and isinstance(v1.get("data"), list):
+                                servers_meta["lmstudio"] = {"port": self.lmstudio_port, "running": True}
+                                v1_items = [m for m in (v1.get("data") or []) if isinstance(m, dict) and m.get("id")]
+                                if v1_items:
+                                    mname = _short_model_label(v1_items[0].get("id") or "LLM")
+                                    wname = f"LM · {mname}" if mname else "LM Studio"
+                                    detected_active["local-lmstudio"] = {
+                                        "name": wname,
+                                        "detail": f"Local model loaded ({len(v1_items)})",
+                                        "tool": "lmstudio",
+                                        "project": "LM Studio",
+                                        "activity": "local_ai",
+                                        "role": "gpu",
+                                        "color_index": 0,
+                                        "model": mname,
+                                    }
+                                else:
+                                    detected_standby["local-lmstudio"] = {
+                                        "name": "LM Studio",
+                                        "detail": "Local GPU standby",
+                                        "tool": "lmstudio",
+                                        "project": "LM Studio",
+                                        "role": "gpu",
+                                        "color_index": 0,
+                                    }
                 except Exception:
                     pass
             else:
                 confirmed_closed.add("local-lmstudio")
 
-            # 5. KoboldCPP (:5001)
+            # 5. KoboldCPP (:5001) — distinguish active generation vs idle loaded standby via /api/extra/generate/check
             if self.kobold_port > 0 and self.kobold_port in open_ports:
                 try:
                     km = _http_get_json_loopback(self.kobold_port, "/api/v1/model", timeout=1.0)
@@ -655,16 +756,44 @@ class LocalAIAdapter(AgentAdapter):
                         res_m = km["result"].strip()
                         if res_m and res_m.lower() not in ("none", "read only"):
                             mname = _short_model_label(res_m)
-                            detected_active["local-koboldcpp"] = {
-                                "name": f"Kobold · {mname}" if mname else "KoboldCPP",
-                                "detail": "Local LLM loaded",
-                                "tool": "koboldcpp",
-                                "project": "KoboldCPP",
-                                "activity": "local_ai",
-                                "role": "gpu",
-                                "color_index": 2,
-                                "model": mname,
-                            }
+                            wname = f"Kobold · {mname}" if mname else "KoboldCPP"
+                            gen_chk = _http_get_json_loopback(self.kobold_port, "/api/extra/generate/check", timeout=0.7)
+                            if isinstance(gen_chk, dict) and isinstance(gen_chk.get("results"), list):
+                                is_busy = any(
+                                    isinstance(r, dict) and bool(str(r.get("text") or "").strip())
+                                    for r in gen_chk["results"]
+                                )
+                                if is_busy:
+                                    detected_active["local-koboldcpp"] = {
+                                        "name": wname,
+                                        "detail": "Local LLM loaded",
+                                        "tool": "koboldcpp",
+                                        "project": "KoboldCPP",
+                                        "activity": "local_ai",
+                                        "role": "gpu",
+                                        "color_index": 2,
+                                        "model": mname,
+                                    }
+                                else:
+                                    detected_standby["local-koboldcpp"] = {
+                                        "name": wname,
+                                        "detail": "Local GPU standby",
+                                        "tool": "koboldcpp",
+                                        "project": "KoboldCPP",
+                                        "role": "gpu",
+                                        "color_index": 2,
+                                    }
+                            else:
+                                detected_active["local-koboldcpp"] = {
+                                    "name": wname,
+                                    "detail": "Local LLM loaded",
+                                    "tool": "koboldcpp",
+                                    "project": "KoboldCPP",
+                                    "activity": "local_ai",
+                                    "role": "gpu",
+                                    "color_index": 2,
+                                    "model": mname,
+                                }
                         else:
                             detected_standby["local-koboldcpp"] = {
                                 "name": "KoboldCPP",
@@ -679,23 +808,52 @@ class LocalAIAdapter(AgentAdapter):
             else:
                 confirmed_closed.add("local-koboldcpp")
 
-            # 6. llama.cpp llama-server (:8080) — strict signature check so normal web servers never false-match!
+            # 6. llama.cpp llama-server (:8080) — strict signature check + /slots active-vs-standby detection
             if self.llamacpp_port > 0 and self.llamacpp_port in open_ports:
                 try:
                     lp = _http_get_json_loopback(self.llamacpp_port, "/props", timeout=1.0)
                     if isinstance(lp, dict) and ("default_generation_settings" in lp or "model_path" in lp):
                         servers_meta["llamacpp"] = {"port": self.llamacpp_port, "running": True}
                         mname = _short_model_label(str(lp.get("model_path") or lp.get("model_alias") or "LLM"))
-                        detected_active["local-llamacpp"] = {
-                            "name": f"llama · {mname}" if mname else "llama.cpp",
-                            "detail": "Local LLM loaded",
-                            "tool": "llamacpp",
-                            "project": "llama.cpp",
-                            "activity": "local_ai",
-                            "role": "gpu",
-                            "color_index": 5,
-                            "model": mname,
-                        }
+                        wname = f"llama · {mname}" if mname else "llama.cpp"
+                        slots = _http_get_json_loopback(self.llamacpp_port, "/slots", timeout=0.7)
+                        if isinstance(slots, list) and slots:
+                            is_busy = any(
+                                isinstance(s, dict)
+                                and (s.get("is_processing") is True or _safe_nonneg_int(s.get("state"), 0) != 0)
+                                for s in slots
+                            )
+                            if is_busy:
+                                detected_active["local-llamacpp"] = {
+                                    "name": wname,
+                                    "detail": "Local LLM loaded",
+                                    "tool": "llamacpp",
+                                    "project": "llama.cpp",
+                                    "activity": "local_ai",
+                                    "role": "gpu",
+                                    "color_index": 5,
+                                    "model": mname,
+                                }
+                            else:
+                                detected_standby["local-llamacpp"] = {
+                                    "name": wname,
+                                    "detail": "Local GPU standby",
+                                    "tool": "llamacpp",
+                                    "project": "llama.cpp",
+                                    "role": "gpu",
+                                    "color_index": 5,
+                                }
+                        else:
+                            detected_active["local-llamacpp"] = {
+                                "name": wname,
+                                "detail": "Local LLM loaded",
+                                "tool": "llamacpp",
+                                "project": "llama.cpp",
+                                "activity": "local_ai",
+                                "role": "gpu",
+                                "color_index": 5,
+                                "model": mname,
+                            }
                 except Exception:
                     pass
             else:
@@ -704,13 +862,16 @@ class LocalAIAdapter(AgentAdapter):
             with self._lock:
                 if gen is not None and gen != self._probe_gen:
                     return
+                if new_comfy_hist_primed is not None:
+                    self._comfy_history_primed = new_comfy_hist_primed
+                if new_comfy_last_hist_id is not None:
+                    self._comfy_last_history_id = new_comfy_last_hist_id
                 # Preserve server metadata for 1st-strike transient misses matching 2-strike worker hysteresis
                 merged_meta = dict(servers_meta)
                 for srv_k, srv_v in self._detected_servers.items():
                     if srv_k not in merged_meta:
                         wid_map = {
                             "comfyui": "local-comfyui",
-                            "comfyui_desktop": "local-comfyui-desktop",
                             "sd_webui": "local-sdwebui",
                             "ollama": "local-ollama",
                             "lmstudio": "local-lmstudio",
@@ -897,6 +1058,8 @@ class LocalAIAdapter(AgentAdapter):
                 with self._lock:
                     self._probe_gen += 1
                     self._detected_servers = {}
+                    self._comfy_history_primed = False
+                    self._comfy_last_history_id = ""
                     for st in self._workers.values():
                         st.server_up = False
                         if st.active:
@@ -954,7 +1117,7 @@ class LocalAIAdapter(AgentAdapter):
                         progress_total=st.progress_total if st.active else 0,
                         turn_steps=st.turn_steps if st.active else 0,
                         turn_started_at=st.started_at,
-                        model=st.model,
+                        model=self.privacy.sanitize_model(st.model),
                         tasks_done=st.tasks_done,
                         updated_at=st.updated_at,
                     )

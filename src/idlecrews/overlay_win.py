@@ -289,6 +289,7 @@ class WindowsOverlayApp:
         self.hwnd: Optional[int] = None
         self.proc: Optional[subprocess.Popen] = None
         self.click_through: bool = False
+        self._input_focus: bool = False
         self.chroma_transparent: bool = True
         self._stop_ev = threading.Event()
         self._tray: Optional[pystray.Icon] = None
@@ -689,7 +690,10 @@ class WindowsOverlayApp:
             "auto_fit_size": self.auto_fit_size,
             "only_on_ai_apps": self.only_on_ai_apps,
             "auto_launch_with_antigravity": self.auto_launch_with_antigravity,
-            "antigravity_installed": bool(self.server.engine.live_adapter.brain_dir.exists() or self.server.engine.live_adapter.brain_dir.parent.exists()),
+            "antigravity_installed": any(
+                d.exists() or d.parent.exists()
+                for d in (getattr(self.server.engine.live_adapter, "brain_dirs", None) or [self.server.engine.live_adapter.brain_dir])
+            ),
             "language": lg["language"],
             "effective_language": lg["effective_language"],
             "theme": theme,
@@ -698,6 +702,7 @@ class WindowsOverlayApp:
             "height": self.height,
             "dpr": round(self._live_dpr(), 2),
             "menu_open": self._menu_open,
+            "input_focus": self._input_focus,
             "x": self._cur_x,
             "y": self._cur_y,
         }
@@ -719,6 +724,7 @@ class WindowsOverlayApp:
             "only_on_ai_apps": self.only_on_ai_apps,
             "auto_launch_with_antigravity": self.auto_launch_with_antigravity,
             "menu_open": self._menu_open,
+            "input_focus": self._input_focus,
             "parked_luma": self._parked_luma,
             "width": self.width,
             "height": self.height,
@@ -756,15 +762,20 @@ class WindowsOverlayApp:
             return {"ok": False, "error": "invalid overlay token"}
         is_init = data.get("init") is True
         if is_init:
+            had_focus = False
             with self._drag_lock:
-                # Unconditionally clear transient UI locks on fresh page load/reload (zero stuck _menu_open deadlock!)
+                # Unconditionally clear transient UI locks on fresh page load/reload (zero stuck _menu_open/_input_focus deadlock!)
                 self._menu_open = False
+                had_focus = bool(self._input_focus)
+                self._input_focus = False
                 self._user_dragging = False
                 self._resize_start_wh = None
                 self._drag_seq = 0
                 self._resize_seq = 0
                 self._menu_seq = 0
                 self._bump_rev()
+            if had_focus:
+                self._apply_window_style()
         dpr = max(1.0, min(3.0, self._safe_float(data.get("dpr"), 1.0)))
         self._dpr = dpr
         outer_h = self._safe_float(data.get("outer_h"), 0.0)
@@ -996,10 +1007,36 @@ class WindowsOverlayApp:
             else:
                 hook_error = True
 
+        if "input_focus" in data and isinstance(data["input_focus"], bool):
+            want_focus = data["input_focus"] and not (self.click_through or data.get("click_through") is True)
+            if want_focus != self._input_focus:
+                if want_focus and self.hwnd and win32gui.IsWindow(self.hwnd):
+                    try:
+                        prev_fg = win32gui.GetForegroundWindow()
+                        self._prev_fg_hwnd = prev_fg if (prev_fg and prev_fg != self.hwnd) else None
+                    except Exception:
+                        self._prev_fg_hwnd = None
+                self._input_focus = want_focus
+                self._apply_window_style()
+                if not want_focus and self.hwnd and win32gui.IsWindow(self.hwnd):
+                    try:
+                        prev_fg = getattr(self, "_prev_fg_hwnd", None)
+                        self._prev_fg_hwnd = None
+                        if prev_fg and win32gui.GetForegroundWindow() == self.hwnd and win32gui.IsWindow(prev_fg):
+                            win32gui.SetForegroundWindow(prev_fg)
+                    except Exception:
+                        pass
+            if want_focus and self.hwnd and win32gui.IsWindow(self.hwnd):
+                try:
+                    win32gui.SetForegroundWindow(self.hwnd)
+                except Exception:
+                    pass
+
         if "click_through" in data and isinstance(data["click_through"], bool):
             self.click_through = data["click_through"]
             if self.click_through:
                 self._menu_open = False
+                self._input_focus = False
             self._apply_window_style()
             if self._tray:
                 with self._tray_menu_lock:
@@ -1488,7 +1525,12 @@ class WindowsOverlayApp:
 
                 ex_before = win32gui.GetWindowLong(self.hwnd, win32con.GWL_EXSTYLE)
                 # Clear WS_EX_APPWINDOW when setting WS_EX_TOOLWINDOW; NEVER force WS_EX_TOPMOST via SetWindowLong (MSDN rule!)
-                ex = (ex_before | win32con.WS_EX_LAYERED | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE) & ~win32con.WS_EX_APPWINDOW
+                # Temporarily drop WS_EX_NOACTIVATE only while an in-overlay text input modal (e.g. Rename) is open!
+                ex = (ex_before | win32con.WS_EX_LAYERED | win32con.WS_EX_TOOLWINDOW) & ~win32con.WS_EX_APPWINDOW
+                if self._input_focus and not self.click_through:
+                    ex &= ~win32con.WS_EX_NOACTIVATE
+                else:
+                    ex |= win32con.WS_EX_NOACTIVATE
                 if self.click_through:
                     ex |= win32con.WS_EX_TRANSPARENT
                 else:
@@ -1546,9 +1588,14 @@ class WindowsOverlayApp:
                             win32con.HWND_TOPMOST,
                             win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED | win32con.SWP_SHOWWINDOW,
                         )
-                        # Restore WS_EX_NOACTIVATE cleanly without stripping TOPMOST
+                        # Restore WS_EX_NOACTIVATE cleanly without stripping TOPMOST (unless inline rename input is active)
                         ex_now = win32gui.GetWindowLong(self.hwnd, win32con.GWL_EXSTYLE)
-                        win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, (ex_now | win32con.WS_EX_NOACTIVATE) & ~win32con.WS_EX_APPWINDOW)
+                        ex_rest = (
+                            (ex_now & ~win32con.WS_EX_NOACTIVATE)
+                            if (self._input_focus and not self.click_through)
+                            else (ex_now | win32con.WS_EX_NOACTIVATE)
+                        )
+                        win32gui.SetWindowLong(self.hwnd, win32con.GWL_EXSTYLE, ex_rest & ~win32con.WS_EX_APPWINDOW)
                         self._apply_layered_and_rgn()
                         win32gui.RedrawWindow(
                             self.hwnd,
@@ -3102,6 +3149,7 @@ class WindowsOverlayApp:
         self.click_through = not self.click_through
         if self.click_through:
             self._menu_open = False
+            self._input_focus = False
         self._bump_rev()
         self._apply_window_style()
         if self._tray:

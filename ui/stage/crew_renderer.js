@@ -1148,7 +1148,7 @@
                 const ml = Math.max(1e-4, Math.hypot(mx, my));
                 clipped.push({ x: (mx / ml) * 1.06, y: (my / ml) * 1.06, limb: true, kind: "exit" });
               } else if (!aIn && bIn) {
-                const tt = A.z / Math.max(1e-6, A.z - B.z);
+                const tt = (-A.z) / Math.max(1e-6, B.z - A.z);
                 const mx = lerp(A.x, B.x, tt), my = lerp(A.y, B.y, tt);
                 const ml = Math.max(1e-4, Math.hypot(mx, my));
                 clipped.push({ x: (mx / ml) * 1.06, y: (my / ml) * 1.06, limb: true, kind: "enter" });

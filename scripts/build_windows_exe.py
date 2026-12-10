@@ -158,6 +158,10 @@ def write_portable_zip(bundle_dir: Path, out_zip: Path) -> None:
             arc = f"IdleCrews/{p.relative_to(bundle_dir).as_posix()}"
             zf.write(p, arc)
         zf.writestr("IdleCrews/Start_Browser_Demo.bat", preview_bat)
+        for top_name in ("Uninstall_Cleanup.bat", "README.md", "README.th.md", "SECURITY.md", "LICENSE"):
+            src_top = ROOT / top_name
+            if src_top.is_file():
+                zf.write(src_top, f"IdleCrews/{top_name}")
 
     size_mb = out_zip.stat().st_size / (1024 * 1024)
     print(f"[OK] Built portable Windows ZIP: {out_zip} ({size_mb:.1f} MB)")

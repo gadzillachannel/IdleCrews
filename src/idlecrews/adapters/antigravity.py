@@ -2311,7 +2311,7 @@ class AntigravityAdapter(AgentAdapter):
                 total_input_tokens=track.total_input_tokens,
                 total_output_tokens=track.total_output_tokens,
                 total_cache_read_tokens=track.total_cache_read_tokens,
-                model=track.model,
+                model=self.privacy.sanitize_model(track.model),
                 tasks_done=track.tasks_done,
                 updated_at=track.updated_at,
             )

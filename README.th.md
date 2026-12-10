@@ -60,16 +60,13 @@
 ## วิธีเชื่อมต่อแอป AI เพิ่มเติม
 
 - **Antigravity / Claude Code / Codex CLI / ComfyUI / SD Forge / Ollama / LM Studio:** แค่เปิดใช้งานตามปกติ น้องๆ จะโผล่ขึ้นมาอัตโนมัติ (0 setup!) *(สำหรับ SD WebUI / Forge ให้ใส่ `--api` ใน `webui-user.bat` เพื่อดู `%` และจำนวน Step แบบเรียลไทม์)*
-- **Cursor IDE (คำสั่งเดียว — รันในโฟลเดอร์ IdleCrews):**
-  ```bash
-  python examples/cursor_hook.py --install
-  ```
-  *(บน macOS/Linux ใช้ `python3` แทน `python`)*
-- **Claude Code Hook เสริมความไวแบบเรียลไทม์ (ไม่บังคับ):**
+- **Grok Build (Cursor เดิม) — กดคลิกเดียวในแอป ไม่ต้องลง Python ก็ใช้ได้บน Windows `.exe`!:**
+  - คลิกขวาบนเวที → **`⚙️ เมนู`** → เปิดสวิตช์ **`⚡ เชื่อม Grok Build (Cursor)`** *(หรือกดในการ์ด `🔌 วิธีเชื่อมแอป AI` / รัน `IdleCrews.exe --install-cursor-hook` / `python examples/cursor_hook.py --install` — ใช้ไฟล์ `~/.cursor/hooks.json` เดียวกันทั้ง Grok Build และ Cursor)*
+- **Claude Code Hook เสริมความไวแบบเรียลไทม์ (ไม่บังคับ — ปกติจับอัตโนมัติอยู่แล้ว):**
   ```bash
   python examples/claude_code_hook.py --install
   ```
-  *(ฮุกทั้งสองตัวเป็นแบบ Fail-Open: ต่อให้ย้ายหรือลบโฟลเดอร์ IdleCrews ในอนาคต ก็จะไม่ทำให้ Claude Code หรือ Cursor ค้างหรือพังเด็ดขาด)*
+  *(ฮุกทั้งสองตัวเป็นแบบ Fail-Open: ต่อให้ย้ายหรือลบโฟลเดอร์ IdleCrews ในอนาคต ก็จะไม่ทำให้ Claude Code หรือ Grok Build / Cursor ค้างหรือพังเด็ดขาด)*
 
 ---
 
@@ -91,7 +88,7 @@
 - **สิทธิ์สแกนพื้นที่ว่างบนจอ (Auto-Park):** ปิดไว้เป็นค่าเริ่มต้น จะทำงานต่อเมื่อคุณกดอนุญาตเองเท่านั้น อ่านภาพย่อขนาดเล็กใน RAM (~5 ms) ไม่เคยเซฟภาพลงเครื่อง และยกเลิกได้ทุกเมื่อผ่าน **`⚙️ เมนู → 🔒 ถอนสิทธิ์สแกน`** หรือถาดระบบ
 - **ลบโปรแกรมแบบสะอาดหมดจด (Windows):**
   - หากติดตั้งผ่าน **`IdleCrews-v*-windows-setup.exe`**: ถอนการติดตั้งได้จาก Windows **Settings → Installed Apps** (ตัวถอนการติดตั้งจะปิดโปรแกรม ลบฮุกเสริม และถามว่าจะลบ `%LOCALAPPDATA%\IdleCrews\` หรือไม่ให้อัตโนมัติ)
-  - หากใช้แบบ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
+  - หากใช้แบบ Portable ZIP หรือ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
 - **รายละเอียดความปลอดภัย & Win32 API:** อ่านเพิ่มเติมได้ใน **[SECURITY.md](SECURITY.md)** และ **[CHANGELOG.md](CHANGELOG.md)**
 - **ลบโปรแกรม (macOS / Linux):** รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
 

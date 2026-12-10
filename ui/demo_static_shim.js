@@ -472,12 +472,24 @@
     if (url.startsWith("/api/detected-tools")) {
       return jsonResp({
         ok: true,
+        cursor: false,
+        platform: "web",
+        frozen: false,
         tools: [
           { label: "Web Demo (Browser Only)", active: true },
           { label: "Antigravity / Claude Code / Codex", active: false },
-          { label: "Cursor / ComfyUI / SD Forge / Ollama", active: false },
+          { label: "Grok Build (Cursor) / ComfyUI / SD Forge / Ollama / LM Studio", active: false },
         ],
       });
+    }
+    if (url.startsWith("/api/hooks/")) {
+      return jsonResp({ ok: false, installed: false, error: "Desktop app required" }, 400);
+    }
+    if (url.startsWith("/api/overlay/clipboard")) {
+      return jsonResp({ ok: false, available: false }, 400);
+    }
+    if (url.startsWith("/api/overlay/settings") && method === "POST") {
+      return jsonResp({ ok: false, available: false, error: "overlay inactive" }, 400);
     }
     if (url.startsWith("/api/overlay/")) {
       return jsonResp({ ok: true, available: false });

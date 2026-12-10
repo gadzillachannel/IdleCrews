@@ -1611,16 +1611,28 @@
         if (!v) continue;
         if (c.activity === "local_ai" && c.source !== "local_ai") {
           localWanted = true;
-          const d = String(c.detail || "").trim();
-          const mWan = /\bwan\s*(2(?:\.\d)?)\b/i.exec(d);
-          if (mWan) localLabel = `Wan ${mWan[1]}`;
-          else if (/whisper/i.test(d)) localLabel = "Whisper";
-          else if (/ollama/i.test(d)) localLabel = "Ollama";
-          else if (/comfy/i.test(d)) localLabel = "ComfyUI";
-          else if (/lm\s?studio/i.test(d)) localLabel = "LM Studio";
-          else if (!this._standaloneLocalAi.length && d && !/^running\s+local\s+gpu\s+ai$/i.test(d)) {
-            const locD = global.IdleCrewsI18n ? global.IdleCrewsI18n.localizeDetail(this.lang || "en", d) : d;
-            localLabel = trimLabel(String(locD).replace(/^[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D\s]+/u, ""), 15);
+          if (activeLocalItems.length === 0) {
+            if (this.privacyMode !== "minimal") {
+              const d = String(c.detail || "").trim();
+              const mWan = /\bwan\s*(2(?:\.\d)?)\b/i.exec(d);
+              if (mWan) localLabel = `Wan ${mWan[1]}`;
+              else if (/whisper/i.test(d)) localLabel = "Whisper";
+              else if (/ollama/i.test(d)) localLabel = "Ollama";
+              else if (/comfy/i.test(d)) localLabel = "ComfyUI";
+              else if (c.source === "lmstudio") localLabel = c.model ? trimLabel(`LM · ${c.model}`, 16) : "LM Studio";
+              else if (/lm\s?studio/i.test(d)) localLabel = "LM Studio";
+              else if (!this._standaloneLocalAi.length && d && !/^running\s+local\s+gpu\s+ai$/i.test(d)) {
+                const locD = global.IdleCrewsI18n ? global.IdleCrewsI18n.localizeDetail(this.lang || "en", d) : d;
+                localLabel = trimLabel(String(locD).replace(/^[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D\s]+/u, ""), 15);
+              }
+            }
+          } else if (activeLocalItems.length === 1 && c.source === "lmstudio") {
+            const brand0 = String(activeLocalItems[0].full_name || activeLocalItems[0].name || "").split(/\s*[·-]\s*/)[0].trim();
+            if (brand0 && !/^lm/i.test(brand0)) {
+              localLabel = this.privacyMode === "minimal"
+                ? `${this._tr("stage.local_ai", "LOCAL AI")} (2)`
+                : trimLabel(`${brand0} + LM`, 18);
+            }
           }
           if (Math.hypot(v.x - this.localAiPos.x, v.z - this.localAiPos.z) < 1.75) {
             localActive = true;

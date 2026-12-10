@@ -11,6 +11,7 @@ from unittest import mock
 
 from idlecrews.adapters.claude_code import ClaudeCodeAdapter
 from idlecrews.adapters.codex_cli import CodexCliAdapter
+from idlecrews.adapters.lmstudio_chat import LMStudioChatAdapter
 from idlecrews.adapters.webhook import WebhookAdapter
 from idlecrews.engine import WorldEngine
 from idlecrews.privacy import PrivacyFilter
@@ -189,6 +190,286 @@ class MultiToolAdaptersTests(unittest.TestCase):
         wa._entries["build-1"].expires_mono -= 300.0
         crews, _ = wa.poll()
         self.assertEqual(len(crews), 1)
+
+    def test_claude_interrupt_taskcreate_meta_and_utility_sidechain_filter(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "C--workspace-DemoApp"
+            sub_dir = proj / "sess-int" / "subagents"
+            sub_dir.mkdir(parents=True)
+            main_f = proj / "sess-int.jsonl"
+            rows = [
+                {"type": "user", "cwd": "C:\\workspace\\DemoApp", "message": {"role": "user", "content": "Refactor router"}},
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "tool_use", "id": "t1", "name": "TaskCreate", "input": {"taskId": "1", "subject": "Edit"}},
+                            {"type": "tool_use", "id": "t2", "name": "TaskCreate", "input": {"taskId": "2", "subject": "Test"}},
+                            {"type": "tool_use", "id": "t3", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}},
+                        ],
+                    },
+                },
+            ]
+            main_f.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            # Real subagent with .meta.json + internal utility sidechain that MUST be ignored
+            (sub_dir / "agent-real1.jsonl").write_text(
+                json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Grep"}]}}) + "\n",
+                encoding="utf-8",
+            )
+            (sub_dir / "agent-real1.meta.json").write_text(json.dumps({"agentType": "Explore"}), encoding="utf-8")
+            (sub_dir / "agent-acompact-999.jsonl").write_text(
+                json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "compact"}]}}) + "\n",
+                encoding="utf-8",
+            )
+
+            ad = ClaudeCodeAdapter(projects_dir=Path(td), privacy=self._make_pf("safe"))
+            crews, _ = ad.poll()
+            by_id = {c.id: c for c in crews}
+            self.assertAlmostEqual(by_id["claude-sess-int"].progress_pct or 0.0, 0.5, places=2)
+            self.assertIn("claude-sub-real1", by_id)
+            self.assertEqual(by_id["claude-sub-real1"].name, "Explore")
+            self.assertNotIn("claude-sub-acompact-999", by_id)
+
+            # User presses Esc -> [Request interrupted by user] MUST return to ready without bumping tasks_done!
+            with main_f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[Request interrupted by user]"}}) + "\n")
+            crews2, _ = ad.poll()
+            cap2 = next(c for c in crews2 if c.id == "claude-sess-int")
+            self.assertEqual(cap2.zone, "ready")
+            self.assertEqual(cap2.tasks_done, 0)
+            self.assertNotIn("interrupted", cap2.name.lower())
+
+    def test_codex_subagent_tree_and_approval_wait(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            today = Path(td) / time.strftime("%Y") / time.strftime("%m") / time.strftime("%d")
+            today.mkdir(parents=True)
+            parent_f = today / "rollout-parent.jsonl"
+            sub_f = today / "rollout-sub.jsonl"
+            parent_f.write_text(
+                "\n".join(
+                    json.dumps(x)
+                    for x in (
+                        {"type": "session_meta", "payload": {"id": "thr-parent-1", "cwd": "/repo/ShopApp"}},
+                        {"type": "event_msg", "payload": {"type": "user_message", "message": "Audit checkout"}},
+                        {"type": "event_msg", "payload": {"type": "exec_approval_request"}},
+                    )
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            sub_f.write_text(
+                "\n".join(
+                    json.dumps(x)
+                    for x in (
+                        {
+                            "type": "session_meta",
+                            "payload": {
+                                "id": "thr-sub-1",
+                                "cwd": "/repo/ShopApp",
+                                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "thr-parent-1", "agent_role": "Explorer"}}},
+                            },
+                        },
+                        {"type": "event_msg", "payload": {"type": "task_started"}},
+                    )
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ad = CodexCliAdapter(sessions_dir=Path(td), privacy=self._make_pf("safe"))
+            crews, _ = ad.poll()
+            caps = [c for c in crews if not c.is_subagent]
+            subs = [c for c in crews if c.is_subagent]
+            self.assertEqual(len(caps), 1)
+            self.assertEqual(caps[0].activity, "waiting")
+            self.assertEqual(len(subs), 1)
+            self.assertEqual(subs[0].parent_id, caps[0].id)
+            self.assertEqual(subs[0].name, "Explorer")
+
+    def test_webhook_retire_children_and_remove_suppresses_native_resurrection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wa = WebhookAdapter(privacy=self._make_pf("safe"))
+            wa.ingest_event({"id": "cursor-c1", "name": "Cursor · App", "zone": "working", "activity": "coding"})
+            wa.ingest_event({"id": "cursor-sub-s1", "parent_id": "cursor-c1", "is_subagent": True, "name": "Explore", "zone": "working"})
+            # subagentStop without subagent_id -> retire_children_of cleans up child subagent immediately!
+            res = wa.ingest_event({"retire_children_of": "cursor-c1"})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["retired_children"], 1)
+            crews, _ = wa.poll()
+            self.assertEqual([c.id for c in crews], ["cursor-c1"])
+            # Tombstone check suppresses immediate resurrection of stale native track
+            now_t = time.time()
+            self.assertTrue(wa.is_recently_removed("cursor-sub-s1", now_t - 1.0, now=now_t))
+            self.assertFalse(wa.is_recently_removed("cursor-sub-s1", now_t + 5.0, now=now_t))
+
+    def test_lmstudio_chat_adapter_working_to_ready_on_enter_and_finish(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            conv_f = Path(td) / "1796916688919.conversation.json"
+            now_ms = int(time.time() * 1000)
+            # 1) User just pressed Enter -> userLastMessagedAt > assistantLastMessagedAt -> walks to LOCAL AI station!
+            conv_f.write_text(
+                json.dumps({
+                    "name": "Robot poem",
+                    "tokenCount": 640,
+                    "lastUsedModel": {"identifier": "google/gemma-4-e4b"},
+                    "userLastMessagedAt": now_ms - 5000,
+                    "assistantLastMessagedAt": now_ms - 60000,
+                }),
+                encoding="utf-8",
+            )
+            ad = LMStudioChatAdapter(conversations_dir=Path(td), privacy=self._make_pf("safe"))
+            crews, _ = ad.poll()
+            self.assertEqual(len(crews), 1)
+            self.assertEqual(crews[0].source, "lmstudio")
+            self.assertEqual(crews[0].zone, "working")
+            self.assertEqual(crews[0].activity, "local_ai")
+            self.assertEqual(crews[0].model, "gemma-4-e4b")
+            self.assertEqual(crews[0].context_tokens, 640)
+
+            # 2) Generation completes -> assistantLastMessagedAt >= userLastMessagedAt -> returns to HUB & increments tasks_done!
+            conv_f.write_text(
+                json.dumps({
+                    "name": "Robot poem",
+                    "tokenCount": 1321,
+                    "lastUsedModel": {"identifier": "google/gemma-4-e4b"},
+                    "userLastMessagedAt": now_ms - 5000,
+                    "assistantLastMessagedAt": now_ms - 1000,
+                }),
+                encoding="utf-8",
+            )
+            crews2, _ = ad.poll()
+            self.assertEqual(crews2[0].zone, "ready")
+            self.assertEqual(crews2[0].activity, "idle")
+            self.assertEqual(crews2[0].tasks_done, 1)
+
+    def test_claude_code_v21_ai_title_and_end_turn_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "C--Temp-demo_repo"
+            proj.mkdir(parents=True)
+            sess_f = proj / "sess-v21.jsonl"
+            rows = [
+                {"type": "user", "cwd": "/tmp/demo_repo", "message": {"role": "user", "content": "Read app.py, add a greet function, and inspect files"}},
+                {"type": "ai-title", "aiTitle": "Add greet helper to app.py"},
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "model": "claude-sonnet-4-6",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "Done adding greet()."}],
+                    },
+                },
+                {"type": "system", "subtype": "turn_duration", "durationMs": 4200},
+            ]
+            sess_f.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+            ad = ClaudeCodeAdapter(projects_dir=Path(td), privacy=self._make_pf("full"))
+            crews, _ = ad.poll()
+            self.assertEqual(len(crews), 1)
+            self.assertEqual(crews[0].full_name, "Add greet helper to app.py")
+            self.assertEqual(crews[0].zone, "ready")
+            self.assertEqual(crews[0].tasks_done, 1)
+
+    def test_claude_real_taskcreate_without_taskid_reaches_100_percent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "C--workspace-PlanApp"
+            proj.mkdir(parents=True)
+            sess_f = proj / "sess-plan.jsonl"
+            rows = [
+                {"type": "user", "cwd": "C:\\workspace\\PlanApp", "message": {"role": "user", "content": "Ship feature"}},
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "tool_use", "id": "toolu_01A", "name": "TaskCreate", "input": {"subject": "Step 1"}},
+                            {"type": "tool_use", "id": "toolu_01B", "name": "TaskCreate", "input": {"subject": "Step 2"}},
+                            {"type": "tool_use", "id": "toolu_01C", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}},
+                            {"type": "tool_use", "id": "toolu_01D", "name": "TaskUpdate", "input": {"taskId": "2", "status": "completed"}},
+                        ],
+                    },
+                },
+            ]
+            sess_f.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            ad = ClaudeCodeAdapter(projects_dir=Path(td), privacy=self._make_pf("safe"))
+            crews, _ = ad.poll()
+            self.assertAlmostEqual(crews[0].progress_pct or 0.0, 1.0, places=2)
+            self.assertEqual(crews[0].progress_done, 2)
+            self.assertEqual(crews[0].progress_total, 2)
+
+    def test_codex_max_sessions_never_evicts_captain_for_subagents(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            today = Path(td) / time.strftime("%Y") / time.strftime("%m") / time.strftime("%d")
+            today.mkdir(parents=True)
+            (today / "rollout-cap.jsonl").write_text(
+                "\n".join(
+                    json.dumps(x)
+                    for x in (
+                        {"type": "session_meta", "payload": {"id": "cap-main", "cwd": "/repo/App"}},
+                        {"type": "event_msg", "payload": {"type": "user_message", "message": "Run audit"}},
+                        {"type": "event_msg", "payload": {"type": "task_complete"}},
+                    )
+                ) + "\n",
+                encoding="utf-8",
+            )
+            for idx in range(3):
+                (today / f"rollout-sub-{idx}.jsonl").write_text(
+                    "\n".join(
+                        json.dumps(x)
+                        for x in (
+                            {"type": "session_meta", "payload": {"id": f"sub-{idx}", "cwd": "/repo/App", "agent_role": "explorer", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "cap-main"}}}}},
+                            {"type": "response_item", "payload": {"type": "function_call", "name": "grep", "call_id": f"c{idx}"}},
+                        )
+                    ) + "\n",
+                    encoding="utf-8",
+                )
+            ad = CodexCliAdapter(sessions_dir=Path(td), privacy=self._make_pf("safe"), max_sessions=2)
+            crews, _ = ad.poll()
+            caps = [c for c in crews if not c.is_subagent]
+            subs = [c for c in crews if c.is_subagent]
+            self.assertEqual(len(caps), 1)
+            self.assertEqual(len(subs), 3)
+            self.assertTrue(all(s.parent_id == caps[0].id for s in subs))
+
+    def test_lmstudio_partial_write_recovery_aborted_no_resurrection_and_minimal_model_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            conv_f = Path(td) / "1796916689999.conversation.json"
+            now_s = time.time()
+            # 1) Partial/truncated write -> must NOT permanently cache (size, mtime)
+            conv_f.write_text('{"name": "Broken partial', encoding="utf-8")
+            ad = LMStudioChatAdapter(conversations_dir=Path(td), privacy=self._make_pf("minimal"), idle_decay_seconds=180.0)
+            crews0, _ = ad.poll(now=now_s)
+            self.assertEqual(crews0, [])
+
+            # 2) Complete valid write of an aborted chat (>300s old user prompt, fresh mtime) -> MUST stay ready & strip model in minimal!
+            conv_f.write_text(
+                json.dumps({
+                    "name": "Aborted prompt",
+                    "tokenCount": 500,
+                    "lastUsedModel": {"identifier": "google/gemma-4-e4b"},
+                    "userLastMessagedAt": int((now_s - 400.0) * 1000),
+                    "assistantLastMessagedAt": int((now_s - 500.0) * 1000),
+                }),
+                encoding="utf-8",
+            )
+            ad._last_discover = 0.0
+            crews1, _ = ad.poll(now=now_s)
+            self.assertEqual(len(crews1), 1)
+            self.assertEqual(crews1[0].zone, "ready")
+            self.assertEqual(crews1[0].model, "")
+
+    def test_webhook_decaying_subagent_lingers_instead_of_instant_delete(self) -> None:
+        wa = WebhookAdapter(privacy=self._make_pf("safe"), working_idle_decay_seconds=60.0, subagent_retire_seconds=25.0)
+        wa.ingest_event({"id": "cap-1", "name": "Cap", "zone": "working", "activity": "coding"}, now=1000.0)
+        wa.ingest_event({"id": "sub-1", "parent_id": "cap-1", "is_subagent": True, "name": "Sub", "zone": "working", "activity": "searching"}, now=1000.0)
+        # Decay fires at 1070s -> subagent MUST transition to ready & linger (not delete in same tick!)
+        crews1, _ = wa.poll(now=1070.0)
+        sub1 = next((c for c in crews1 if c.id == "sub-1"), None)
+        self.assertIsNotNone(sub1)
+        self.assertEqual(sub1.zone, "ready")
+        # After 26s more (1096s > 1070 + 25), subagent cleanly retires!
+        crews2, _ = wa.poll(now=1096.0)
+        self.assertFalse(any(c.id == "sub-1" for c in crews2))
 
 
 if __name__ == "__main__":
