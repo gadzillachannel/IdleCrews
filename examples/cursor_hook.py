@@ -240,13 +240,13 @@ def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str =
     ev_low = event_arg.lower()
     if ev_low in ("beforeshellexecution", "beforemcpexecution"):
         fb_json = '{"permission": "allow"}'
-        fb_val = '{\\"permission\\": \\"allow\\"}'
+        fb_py = "{'permission':'allow'}"
     elif ev_low.startswith("before"):
         fb_json = '{"continue": true}'
-        fb_val = '{\\"continue\\": true}'
+        fb_py = "{'continue':True}"
     else:
         fb_json = ""
-        fb_val = ""
+        fb_py = "None"
     if sys.platform != "win32":
         import shlex
 
@@ -256,13 +256,15 @@ def _build_failopen_command(script_path: Path, event_arg: str, python_exe: str =
         if fb_json:
             return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || printf '%s\\n' '{fb_json}'"
         return f"[ -f {sp_q} ] && {py_q} -S {sp_q} {ev_q} || true"
-    # On Windows, keep direct quoted Python invocation shell-agnostic across cmd.exe / PowerShell / Git Bash.
+    # On Windows, Cursor executes hooks via PowerShell (`aLe` wrapper) while other runners may use
+    # cmd.exe or Git Bash. Avoid any `\"` inside `-c "..."` because PowerShell strips backslashes
+    # before quotes — build fallback JSON via single-quoted Python dict + json.dumps() instead!
     sp = resolved_sp.replace("\\", "/")
     py_q = py.replace("\\", "/")
     return (
         f'"{py_q}" -S -c '
-        f'"import os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; f=\'{fb_val}\'; sys.argv=[p]+sys.argv[2:]; '
-        f'exec(\'try:\\n runpy.run_path(p,run_name=m) if os.path.isfile(p) else (f and print(f))\\nexcept Exception:\\n f and print(f)\')" '
+        f'"import json,os,runpy,sys; p=sys.argv[1]; m=\'__main__\'; d={fb_py}; sys.argv=[p]+sys.argv[2:]; '
+        f'exec(\'try:\\n runpy.run_path(p,run_name=m) if os.path.isfile(p) else (d and print(json.dumps(d)))\\nexcept Exception:\\n d and print(json.dumps(d))\')" '
         f'"{sp}" {event_arg}'
     )
 

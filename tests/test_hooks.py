@@ -181,6 +181,61 @@ class HookScriptsTests(unittest.TestCase):
                 )
                 self.assertEqual(r_after.returncode, 0, r_after.stderr)
 
+    def test_windows_powershell_cursor_and_claude_hooks_zero_quote_breakage(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows PowerShell hook execution test")
+        import importlib.util
+        import shutil
+
+        ps = shutil.which("powershell.exe") or shutil.which("powershell")
+        if not ps:
+            self.skipTest("powershell.exe not found")
+
+        def _load(rel: str, name: str):
+            spec = importlib.util.spec_from_file_location(name, str(ROOT / rel))
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        cur = _load("examples/cursor_hook.py", "_test_cur_ps")
+        cc = _load("examples/claude_code_hook.py", "_test_cc_ps")
+        cur_script = ROOT / "examples" / "cursor_hook.py"
+        cc_script = ROOT / "examples" / "claude_code_hook.py"
+
+        with tempfile.TemporaryDirectory() as td:
+            deleted_cur = Path(td) / "deleted_cursor_hook.py"
+            deleted_cc = Path(td) / "deleted_claude_hook.py"
+            for ev_arg, expected in (
+                ("beforeSubmitPrompt", {"continue": True}),
+                ("beforeShellExecution", {"permission": "allow"}),
+            ):
+                cmd_live = cur._build_failopen_command(cur_script, ev_arg, sys.executable)
+                self.assertNotIn('\\"', cmd_live)
+                cmd_broken = cur._build_failopen_command(deleted_cur, ev_arg, sys.executable)
+                for c_run in (cmd_live, cmd_broken):
+                    r = subprocess.run(
+                        [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", f"& {c_run}"],
+                        input="{}",
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, f"PS5.1 failed for {ev_arg}: {r.stderr}")
+                    self.assertEqual(r.stderr.strip(), "", f"PS5.1 stderr for {ev_arg}: {r.stderr}")
+                    self.assertEqual(json.loads(r.stdout.strip()), expected)
+
+            cc_broken = cc._build_failopen_command(deleted_cc, sys.executable)
+            r_cc = subprocess.run(
+                [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", f"& {cc_broken}"],
+                input="{}",
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(r_cc.returncode, 0, r_cc.stderr)
+            self.assertEqual(r_cc.stderr.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
