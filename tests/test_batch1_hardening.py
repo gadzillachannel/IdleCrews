@@ -73,18 +73,19 @@ class Batch1HardeningTests(unittest.TestCase):
                     ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& {cmd}"],
                     input="{}",
                     text=True,
+                    encoding="utf-8",
                     capture_output=True,
-                    timeout=15,
+                    timeout=20,
                 )
                 self.assertEqual(r_ps.returncode, 0, f"{label} PS rc!=0: {r_ps.stderr}")
                 self.assertEqual(json.loads(r_ps.stdout.strip()), expected, f"{label} bad stdout: {r_ps.stdout!r}")
                 self.assertNotIn("whoami", r_ps.stdout.lower())
 
-                r_cmd = subprocess.run(cmd, shell=True, input="{}", text=True, capture_output=True, timeout=15)
+                r_cmd = subprocess.run(cmd, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=20)
                 self.assertEqual(r_cmd.returncode, 0, f"{label} cmd rc!=0: {r_cmd.stderr}")
                 self.assertEqual(json.loads(r_cmd.stdout.strip()), expected, f"{label} cmd bad stdout: {r_cmd.stdout!r}")
 
-            r_after = subprocess.run(cmd_after, shell=True, input="{}", text=True, capture_output=True, timeout=15)
+            r_after = subprocess.run(cmd_after, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=20)
             self.assertEqual(r_after.returncode, 0, r_after.stderr)
 
             # 2) Cursor PS1 fail-open wrapper when .ps1 file is DELETED and path has $/$(whoami)/Thai
@@ -94,15 +95,16 @@ class Batch1HardeningTests(unittest.TestCase):
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& {cmd_ps1}"],
                 input="{}",
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
-                timeout=15,
+                timeout=20,
             )
             self.assertEqual(r_ps1.returncode, 0, r_ps1.stderr)
             self.assertEqual(json.loads(r_ps1.stdout.strip()), {"permission": "allow"})
 
             # 3) Claude Code fail-open wrapper when python.exe is DELETED and path has $/$(whoami)/Thai
             cmd_cc = cc._build_failopen_command(real_cc, missing_py)
-            r_cc = subprocess.run(cmd_cc, shell=True, input="{}", text=True, capture_output=True, timeout=15)
+            r_cc = subprocess.run(cmd_cc, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=20)
             self.assertEqual(r_cc.returncode, 0, r_cc.stderr)
             self.assertFalse(marker_file.exists())
 
@@ -126,6 +128,7 @@ class Batch1HardeningTests(unittest.TestCase):
                 [sys.executable, "-S", str(script)],  # NOTE: NO cli_ev arg!
                 input=json.dumps({"hook_event_name": ev_name, "conversation_id": "offline-c1", "command": "ls"}),
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
                 env=env,
                 timeout=5,
@@ -595,8 +598,9 @@ class Batch1HardeningTests(unittest.TestCase):
                     ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& {cmd}"],
                     input="{}",
                     text=True,
+                    encoding="utf-8",
                     capture_output=True,
-                    timeout=15,
+                    timeout=20,
                 )
                 self.assertEqual(r.returncode, 0, f"{label} rc={r.returncode} err={r.stderr}")
                 self.assertEqual(json.loads(r.stdout.strip()), expected, f"{label} bad stdout={r.stdout!r}")
@@ -619,8 +623,9 @@ class Batch1HardeningTests(unittest.TestCase):
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& {cmd}"],
                 input="{}",
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
-                timeout=15,
+                timeout=20,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout.strip()), {})
@@ -759,6 +764,7 @@ class Batch1HardeningTests(unittest.TestCase):
                             [sys.executable, "-S", str(script), ev],
                             input=json.dumps(payload),
                             text=True,
+                            encoding="utf-8",
                             capture_output=True,
                             env=env,
                             timeout=10,

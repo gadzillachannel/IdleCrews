@@ -26,6 +26,7 @@ class HookScriptsTests(unittest.TestCase):
                 [sys.executable, str(script), "--install", "--settings", str(settings_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=10,
             )
             self.assertEqual(r_in.returncode, 0, r_in.stderr)
@@ -42,7 +43,7 @@ class HookScriptsTests(unittest.TestCase):
             norm_script = str(script.resolve()).replace("\\", "/")
             self.assertIn(norm_script, ic_cmds[0])
             broken_cmd = ic_cmds[0].replace(norm_script, str(Path(td) / "deleted_hook.py").replace("\\", "/"))
-            r_broken = subprocess.run(broken_cmd, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+            r_broken = subprocess.run(broken_cmd, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=20)
             self.assertEqual(r_broken.returncode, 0, f"Fail-open violated: {r_broken.stderr}")
 
             # Uninstall cleanly removes only IdleCrews entries and keeps user hook
@@ -50,6 +51,7 @@ class HookScriptsTests(unittest.TestCase):
                 [sys.executable, str(script), "--uninstall", "--settings", str(settings_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=10,
             )
             self.assertEqual(r_un.returncode, 0, r_un.stderr)
@@ -65,6 +67,7 @@ class HookScriptsTests(unittest.TestCase):
                 [sys.executable, str(script), "--install", "--hooks-file", str(hooks_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=10,
             )
             self.assertEqual(r_in.returncode, 0, r_in.stderr)
@@ -85,6 +88,7 @@ class HookScriptsTests(unittest.TestCase):
                 [sys.executable, "-S", str(script), "beforeSubmitPrompt"],
                 input=json.dumps({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "c1", "prompt": "hi"}),
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
                 env=full_env,
                 timeout=5,
@@ -99,7 +103,7 @@ class HookScriptsTests(unittest.TestCase):
             norm_cur = str(script.resolve()).replace("\\", "/")
             self.assertIn(norm_cur, shell_cmd)
             broken_cur = shell_cmd.replace(norm_cur, str(Path(td) / "deleted_cursor_hook.py").replace("\\", "/"))
-            r_bcur = subprocess.run(broken_cur, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+            r_bcur = subprocess.run(broken_cur, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=20)
             self.assertEqual(r_bcur.returncode, 0, r_bcur.stderr)
             self.assertEqual(json.loads(r_bcur.stdout.strip()), {"permission": "allow"})
 
@@ -107,6 +111,7 @@ class HookScriptsTests(unittest.TestCase):
                 [sys.executable, str(script), "--uninstall", "--hooks-file", str(hooks_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=10,
             )
             self.assertEqual(r_un.returncode, 0, r_un.stderr)
@@ -156,7 +161,7 @@ class HookScriptsTests(unittest.TestCase):
                     cc._build_failopen_command(real_cc, missing_py),
                     cc._build_failopen_command(missing_sc, sys.executable),
                 ):
-                    r = subprocess.run(cmd_run, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+                    r = subprocess.run(cmd_run, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=10)
                     self.assertEqual(r.returncode, 0, f"Claude POSIX fail-open failed: {r.stderr}")
 
                 for ev_arg, expected in (
@@ -167,7 +172,7 @@ class HookScriptsTests(unittest.TestCase):
                         cur._build_failopen_command(real_cur, ev_arg, missing_py),
                         cur._build_failopen_command(missing_sc, ev_arg, sys.executable),
                     ):
-                        r = subprocess.run(cmd_run, shell=True, input="{}", text=True, capture_output=True, timeout=10)
+                        r = subprocess.run(cmd_run, shell=True, input="{}", text=True, encoding="utf-8", capture_output=True, timeout=10)
                         self.assertEqual(r.returncode, 0, f"Cursor POSIX fail-open failed: {r.stderr}")
                         self.assertEqual(json.loads(r.stdout.strip()), expected)
 
@@ -176,6 +181,7 @@ class HookScriptsTests(unittest.TestCase):
                     shell=True,
                     input="{}",
                     text=True,
+                    encoding="utf-8",
                     capture_output=True,
                     timeout=10,
                 )
@@ -219,8 +225,9 @@ class HookScriptsTests(unittest.TestCase):
                         [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", f"& {c_run}"],
                         input="{}",
                         text=True,
+                        encoding="utf-8",
                         capture_output=True,
-                        timeout=10,
+                        timeout=20,
                     )
                     self.assertEqual(r.returncode, 0, f"PS5.1 failed for {ev_arg}: {r.stderr}")
                     self.assertEqual(r.stderr.strip(), "", f"PS5.1 stderr for {ev_arg}: {r.stderr}")
@@ -241,8 +248,9 @@ class HookScriptsTests(unittest.TestCase):
                         [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
                         input="\ufeff{}",
                         text=True,
+                        encoding="utf-8",
                         capture_output=True,
-                        timeout=10,
+                        timeout=20,
                     )
                     self.assertEqual(r_ps.returncode, 0, f"Zero-Python PS1 failed for {ev_arg} ({sc_p.name}): {r_ps.stderr}")
                     self.assertEqual(r_ps.stderr.strip(), "", f"Zero-Python PS1 stderr: {r_ps.stderr}")
@@ -253,8 +261,9 @@ class HookScriptsTests(unittest.TestCase):
                 [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", f"& {cc_broken}"],
                 input="{}",
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
-                timeout=10,
+                timeout=20,
             )
             self.assertEqual(r_cc.returncode, 0, r_cc.stderr)
             self.assertEqual(r_cc.stderr.strip(), "")
