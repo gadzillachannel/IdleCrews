@@ -789,36 +789,54 @@
       });
       const sIdx = Math.max(0, sibs.indexOf(c));
       const sCount = Math.max(1, sibs.length);
-      // Keep every subagent strictly inside its own parent's angular sector (<34% of neighbor captain gap)
-      // so a squad NEVER drifts behind or looks attached to a neighboring captain!
+      // Keep every subagent strictly inside its own parent's angular sector AND inside the back work arc
+      // ([-0.94*PI, -0.06*PI]) so squads NEVER drift into neighbors OR cross z=0 into the Archive Totem!
+      // For large workflow fan-outs (5+ parallel subagents), spread evenly across 2–3 staggered amphitheater rows
+      // with proportional radial spacing so outer rows NEVER clamp onto the same radius and stack!
       let minGap = Math.PI * 0.5;
       for (const oc of caps) {
         if (!par || oc.id === par.id || typeof oc._angle !== "number") continue;
         minGap = Math.min(minGap, Math.abs(oc._angle - pa));
       }
-      const maxFan = Math.min(0.24, Math.max(0.09, minGap * 0.34));
-      const perRow = sCount >= 5 ? 3 : 2;
+      const isLargeSquad = sCount >= 5;
+      const maxFan = isLargeSquad
+        ? Math.min(0.42, minGap * 0.44)
+        : Math.min(0.24, Math.max(0.09, minGap * 0.34));
+      const perRow = !isLargeSquad ? 2 : (sCount <= 8 ? 4 : Math.min(6, Math.max(4, Math.ceil(sCount / 3))));
+      const numRows = Math.max(1, Math.ceil(sCount / perRow));
       const row = Math.floor(sIdx / perRow);
       const inRowIdx = sIdx % perRow;
       const inRowCount = Math.min(perRow, sCount - row * perRow);
-      let off = 0;
+      const workMinA = -Math.PI * 0.94;
+      const workMaxA = -Math.PI * 0.06;
+      let a = pa;
       if (sCount === 1) {
-        off = Math.min(0.10, maxFan * 0.65);
+        a = clamp(pa + Math.min(0.10, maxFan * 0.65), workMinA, workMaxA);
       } else if (inRowCount === 1) {
-        off = 0; // Odd trailing helper centers neatly behind its own captain (triangle formation!)
-      } else if (inRowCount === 2) {
+        a = clamp(pa, workMinA, workMaxA); // Odd trailing helper centers neatly behind its own captain!
+      } else if (!isLargeSquad && inRowCount === 2) {
         const dirSign = inRowIdx === 0 ? 1 : -1;
         const rowFrac = row === 0 ? 0.54 : 0.96;
-        off = dirSign * Math.max(0.085, maxFan * rowFrac);
+        const halfS = Math.min(minGap * 0.44, Math.max(0.085, maxFan * rowFrac));
+        a = clamp(pa + dirSign * halfS, workMinA, workMaxA);
       } else {
-        // 3-wide formation (sCount >= 5): evenly distributed [-1, 0, +1] inside parent's safe sector
-        const slotNorm = (inRowIdx / (inRowCount - 1)) * 2 - 1; // -1, 0, +1
-        const rowFrac = row === 0 ? 0.88 : 1.0;
-        off = slotNorm * maxFan * rowFrac;
+        // Multi-wide amphitheater formation: distribute evenly across clamped safe arc [aLo, aHi] with honeycomb stagger!
+        const rowFrac = isLargeSquad
+          ? (inRowCount <= 2 ? 0.58 : (row % 2 === 1 ? 0.84 : 1.0))
+          : (row === 0 ? 0.88 : 1.0);
+        const halfS = maxFan * rowFrac;
+        const aLo = Math.max(workMinA, pa - halfS);
+        const aHi = Math.min(workMaxA, pa + halfS);
+        a = lerp(aLo, aHi, inRowIdx / (inRowCount - 1));
       }
-      const a = pa + off;
-      const maxRadial = Math.max(0.70, (this.floorR - 0.16) - this.workRingR);
-      const rStep = row === 0 ? Math.min(0.62, maxRadial * 0.48) : Math.min(maxRadial, 0.62 + row * 0.62);
+      const maxRadial = Math.max(0.75, (this.floorR - 0.16) - this.workRingR);
+      let rStep;
+      if (!isLargeSquad) {
+        rStep = row === 0 ? Math.min(0.62, maxRadial * 0.48) : Math.min(maxRadial, 0.62 + row * 0.62);
+      } else {
+        const minR = Math.min(0.54, Math.max(0.46, maxRadial * 0.36));
+        rStep = numRows <= 1 ? minR : lerp(minR, maxRadial, row / (numRows - 1));
+      }
       const subR = Math.min(this.floorR - 0.16, this.workRingR + rStep);
       const x = Math.cos(a) * subR, z = Math.sin(a) * subR;
       const parX = Math.cos(pa) * this.workRingR, parZ = Math.sin(pa) * this.workRingR;

@@ -208,6 +208,7 @@ class _SessionTrack:
     turn_started_at: float = 0.0
     last_user_input_at: float = 0.0
     last_tool_at: float = 0.0
+    last_workflow_at: float = 0.0
     last_tool_activity: CrewActivity = "thinking"
     context_tokens: int = 0
     total_input_tokens: int = 0
@@ -231,6 +232,8 @@ class _SessionTrack:
     active_bg_tasks: Dict[str, float] = field(default_factory=dict)  # task_id -> started_ts (prevents premature Done!)
     ignore_next_daemon_bg: int = 0  # Per-turn counter so standing IsDaemon crons don't pin captain in working forever
     turn_text_finished: bool = False  # True once text-only reply finished while waiting on async child/bg/peer
+    workflow_finished: bool = False  # True once workflow subagent called `finish` or received "Task is complete."
+    pending_finish_report: bool = False  # Deferred live report pulse emitted after SQLite parent hydration
     last_replied_peer_ts: Dict[str, float] = field(default_factory=dict)  # peer_id -> ev_ts of our reply
     partial_eof_size: int = -1
     partial_eof_mtime: float = 0.0
@@ -1051,6 +1054,8 @@ class AntigravityAdapter(AgentAdapter):
             track.turn_started_at = ev_ts
             track.last_user_input_at = ev_ts
             track.turn_text_finished = False
+            track.workflow_finished = False
+            track.pending_finish_report = False
             track.ignore_next_daemon_bg = 0
             track.pending_turn_tools.clear()
             track.pending_subagent_queue.clear()
@@ -1092,6 +1097,8 @@ class AntigravityAdapter(AgentAdapter):
                 track.turn_steps += 1
                 track.zone = "working"
                 track.turn_text_finished = False
+                track.workflow_finished = False
+                track.pending_finish_report = False
                 # Check all tool calls in this turn for project paths, update_steps, subagents, cross-reads, AND ALL send_message calls!
                 sent_peers_this_turn: List[str] = []
                 replied_peers_this_turn: List[str] = []
@@ -1122,6 +1129,8 @@ class AntigravityAdapter(AgentAdapter):
                                 seen_cross_reads_this_turn.add(target_cid)
                                 if is_live_ev:
                                     track.pending_cross_reads.append(target_cid)
+                    elif tname == "run_workflow":
+                        track.last_workflow_at = max(track.last_workflow_at, ev_ts)
                     elif tname == "invoke_subagent" and isinstance(targs, dict):
                         spawned_this_turn = True
                         role_name = _clean_unquote(targs.get("Role")) or "Subagent"
@@ -1184,12 +1193,16 @@ class AntigravityAdapter(AgentAdapter):
                                 track.pending_peer_messages.append((rcp, ev_ts, is_live_ev))
                     track.pending_turn_tools.append((exp_si, tname, send_peer_rec, send_is_reply, ev_ts, send_prev_inc_ts))
 
-                # Pick primary visual tool (skip pure meta-update if a concrete action is in parallel)
+                # Pick primary visual tool (prefer `finish` ONLY for known subagents, skip pure meta-updates)
+                is_known_sub = bool(track.is_subagent or track.session_id in self._child_meta)
                 primary = tool_calls[-1]
-                for tc in reversed(tool_calls):
-                    if tc.get("name") not in ("update_focus", "update_steps"):
-                        primary = tc
-                        break
+                if is_known_sub and any(tc.get("name") == "finish" for tc in tool_calls):
+                    primary = next(tc for tc in reversed(tool_calls) if tc.get("name") == "finish")
+                else:
+                    for tc in reversed(tool_calls):
+                        if tc.get("name") not in ("update_focus", "update_steps"):
+                            primary = tc
+                            break
 
                 tname = str(primary.get("name") or "")
                 targs = primary.get("args") or {}
@@ -1256,6 +1269,17 @@ class AntigravityAdapter(AgentAdapter):
                 elif tname == "ask_question":
                     track.raw_detail = "Waiting for your choice"
                     track.zone = "ready"
+                elif tname == "finish":
+                    track.workflow_finished = True
+                    if is_live_ev:
+                        track.pending_finish_report = True
+                    if track.is_subagent or track.session_id in self._child_meta:
+                        act = "idle"
+                        track.raw_detail = "Reported to captain"
+                        track.zone = "ready"
+                    else:
+                        act = "thinking"
+                        track.raw_detail = "Finishing task"
                 else:
                     track.raw_detail = f"Using {tname}"
 
@@ -1395,6 +1419,13 @@ class AntigravityAdapter(AgentAdapter):
                     )
                 elif is_step_error and matched_entry[1] in ("invoke_subagent", "swarm") and track.pending_subagent_queue:
                     track.pending_subagent_queue.pop(0)
+                elif is_step_error and matched_entry[1] == "finish":
+                    track.workflow_finished = False
+                    track.pending_finish_report = False
+                    if track.zone == "ready":
+                        track.zone = "working"
+                        track.activity = "thinking"
+                        track.raw_detail = "Synthesizing result"
             for bg_m in BG_TASK_START_RE.finditer(content):
                 tid = bg_m.group(1)
                 prefix = content[: bg_m.start()]
@@ -1446,6 +1477,27 @@ class AntigravityAdapter(AgentAdapter):
                             )
                 elif has_pending_swarm:
                     track.pending_subagent_queue.pop(0)
+            done_pos = content.find("Task is complete.")
+            is_wf_done_msg = (
+                0 <= done_pos < 600
+                and self._is_raw_tool_meta_prefix(content[:done_pos])
+                and not is_step_error
+                and (
+                    matched_tool_name == "finish"
+                    or (
+                        matched_tool_name == ""
+                        and "Summarize what you did and do not call any more tools." in content[done_pos : done_pos + 140]
+                        and (track.is_subagent or track.session_id in self._child_meta or track.tool == "finish")
+                    )
+                )
+            )
+            if is_wf_done_msg:
+                track.workflow_finished = True
+                if track.is_subagent or track.session_id in self._child_meta:
+                    track.zone = "ready"
+                    track.activity = "idle"
+                    track.raw_detail = "Reported to captain"
+                return
             if track.zone == "ready" and track.activity == "waiting":
                 # User answered ask_question -> resume working immediately instead of staying stuck in waiting!
                 track.zone = "working"
@@ -1493,6 +1545,8 @@ class AntigravityAdapter(AgentAdapter):
                 track.zone = "working"
                 track.activity = "thinking"
                 track.turn_text_finished = False
+                track.workflow_finished = False
+                track.pending_finish_report = False
                 track.raw_detail = "Got background task result"
                 track.turn_started_at = now if is_live_ev else ev_ts
                 return
@@ -1515,6 +1569,8 @@ class AntigravityAdapter(AgentAdapter):
                     track.zone = "working"
                     track.activity = "thinking"
                     track.turn_text_finished = False
+                    track.workflow_finished = False
+                    track.pending_finish_report = False
                     track.raw_detail = "Processing peer reply"
                     track.turn_started_at = now if is_live_ev else ev_ts
                 else:
@@ -1527,6 +1583,8 @@ class AntigravityAdapter(AgentAdapter):
                     track.zone = "working"
                     track.activity = "thinking"
                     track.turn_text_finished = False
+                    track.workflow_finished = False
+                    track.pending_finish_report = False
                     track.turn_started_at = now if is_live_ev else ev_ts
                     if is_child:
                         track.raw_detail = "Got subagent report"
@@ -1748,44 +1806,130 @@ class AntigravityAdapter(AgentAdapter):
             db_rows = self._read_local_summaries_db(app_root, root_cids)
             if db_rows:
                 live_db_meta.update(db_rows)
-        # Hydrate authoritative parent_conversation_id / agent_name from SQLite for cold-started subagents
+        # Hydrate authoritative parent_conversation_id / agent_name from SQLite for cold-started & run_workflow subagents
         for r_cid, (_rt, _rp, _rpid, _rws, r_parent, r_agent) in live_db_meta.items():
             if r_parent and r_parent != r_cid and r_cid not in self._child_meta:
                 lbl = r_agent or "Subagent"
                 self._child_meta[r_cid] = (r_parent, lbl, lbl, now)
 
+        # Second pass: `run_workflow` child agents populate `agent_name` with empty `parent_conversation_id`.
+        # Resolve their parent dynamically from ACTIVE captains ONLY (never stale 2h _tracks, never sticky wrong guess!),
+        # ranking active `run_workflow` captains highest so concurrent projects/rooms attach accurately!
+        workflow_subs = [
+            (r_cid, _rpid, _rws, r_agent)
+            for r_cid, (_rt, _rp, _rpid, _rws, r_parent, r_agent) in live_db_meta.items()
+            if (not r_parent) and r_agent and (r_cid not in self._child_meta)
+        ]
+        workflow_parent_map: Dict[str, Tuple[str, str]] = {}
+        if workflow_subs:
+            with self._titles_lock:
+                hyd_proj_map = dict(self._session_projects)
+            sub_cid_set = set(self._child_meta.keys()) | {r_cid for r_cid, _, _, _ in workflow_subs}
+            caps_by_pid: Dict[str, List[Tuple[Tuple[bool, bool, float, bool, float], str]]] = {}
+            caps_by_ws: Dict[str, List[Tuple[Tuple[bool, bool, float, bool, float], str]]] = {}
+            active_wf_caps: List[Tuple[Tuple[bool, bool, float, bool, float], str]] = []
+            for cap_cid in active_ids:
+                cap_tr = self._tracks.get(cap_cid)
+                if cap_tr is None or cap_cid in sub_cid_set or cap_tr.is_subagent:
+                    continue
+                cap_db = live_db_meta.get(cap_cid)
+                cap_pid = (cap_db[2] if cap_db and cap_db[2] else "") or hyd_proj_map.get(cap_cid, "")
+                cap_ws = (cap_db[3] if cap_db and cap_db[3] else "").lower()
+                is_cur_wf = cap_tr.tool == "run_workflow"
+                has_wf = bool(
+                    is_cur_wf
+                    or (cap_tr.last_workflow_at > 0.0 and -5.0 <= (now - cap_tr.last_workflow_at) <= 600.0)
+                )
+                wf_ts = cap_tr.last_workflow_at if has_wf else 0.0
+                rank_key = (is_cur_wf, has_wf, wf_ts, cap_tr.zone in ("working", "briefing"), cap_tr.updated_at)
+                if cap_pid and cap_pid.lower() not in _NON_PROJECT_IDS:
+                    caps_by_pid.setdefault(cap_pid, []).append((rank_key, cap_cid))
+                if cap_ws:
+                    caps_by_ws.setdefault(cap_ws, []).append((rank_key, cap_cid))
+                if has_wf:
+                    active_wf_caps.append((rank_key, cap_cid))
+            for bucket in (caps_by_pid, caps_by_ws):
+                for k_b in bucket:
+                    bucket[k_b].sort(key=lambda item: item[0], reverse=True)
+            active_wf_caps.sort(key=lambda item: item[0], reverse=True)
+            for r_cid, r_pid, r_ws, r_agent in workflow_subs:
+                best_parent = ""
+                if r_pid and r_pid.lower() not in _NON_PROJECT_IDS and r_pid in caps_by_pid:
+                    best_parent = caps_by_pid[r_pid][0][1]
+                elif r_ws and r_ws.lower() in caps_by_ws:
+                    best_parent = caps_by_ws[r_ws.lower()][0][1]
+                elif active_wf_caps:
+                    best_parent = active_wf_caps[0][1]
+                if best_parent and best_parent != r_cid:
+                    workflow_parent_map[r_cid] = (best_parent, r_agent)
+                tr_wf = self._tracks.get(r_cid)
+                if tr_wf is not None:
+                    tr_wf.is_subagent = True
+                    tr_wf.role = _normalize_subagent_role(r_agent)
+                    if not tr_wf.raw_title or len(tr_wf.raw_title) > 36:
+                        tr_wf.raw_title = r_agent
+
         for cid, track in self._tracks.items():
+            eff_parent: Optional[str] = None
             if cid in self._child_meta:
                 meta = self._child_meta[cid]
                 parent_id, role_label, type_name = meta[0], meta[1], meta[2]
+                eff_parent = parent_id
                 track.parent_id = parent_id
                 track.is_subagent = True
                 track.role = _normalize_subagent_role(type_name)
                 if not track.raw_title:
                     track.raw_title = role_label
-                # A subagent sending its final report to its own parent is NEVER a 240s peer-consultation wait!
-                if track.consulting_peer_id == parent_id:
-                    track.consulting_peer_id = None
-                    track.consulting_since = 0.0
-                track.awaiting_peers.pop(parent_id, None)
-                parent_tr = self._tracks.get(parent_id)
-                if parent_tr is not None:
-                    if parent_tr.answering_peer_id == cid:
-                        parent_tr.answering_peer_id = None
-                        parent_tr.answering_since = 0.0
-                    parent_tr.recent_incoming_senders.pop(cid, None)
-                # Only mark ready when subagent actually sent send_message to its parent (NEVER on read_file!)
-                if (
-                    track.zone == "working"
-                    and track.tool == "send_message"
-                    and parent_id in track.last_replied_peer_ts
-                    and track.activity == "communicating"
-                    and not track.consulting_peer_id
-                    and not track.awaiting_peers
+            elif cid in workflow_parent_map:
+                parent_id, r_agent = workflow_parent_map[cid]
+                eff_parent = parent_id
+                track.parent_id = parent_id
+                track.is_subagent = True
+                track.role = _normalize_subagent_role(r_agent)
+
+            if track.is_subagent:
+                if eff_parent:
+                    # A subagent sending its final report to its own parent is NEVER a 240s peer-consultation wait!
+                    if track.consulting_peer_id == eff_parent:
+                        track.consulting_peer_id = None
+                        track.consulting_since = 0.0
+                    track.awaiting_peers.pop(eff_parent, None)
+                    parent_tr = self._tracks.get(eff_parent)
+                    if parent_tr is not None:
+                        if parent_tr.answering_peer_id == cid:
+                            parent_tr.answering_peer_id = None
+                            parent_tr.answering_since = 0.0
+                        parent_tr.recent_incoming_senders.pop(cid, None)
+                # Mark ready when subagent completed via `finish` / "Task is complete." (only while still un-rewoken)
+                # OR explicitly sent send_message report to its parent (NEVER on read_file!)
+                if track.zone == "working" and (
+                    (track.workflow_finished and track.activity in ("idle", "thinking"))
+                    or (
+                        eff_parent
+                        and track.tool == "send_message"
+                        and eff_parent in track.last_replied_peer_ts
+                        and track.activity == "communicating"
+                        and not track.consulting_peer_id
+                        and not track.awaiting_peers
+                    )
                 ):
                     track.zone = "ready"
                     track.activity = "idle"
                     track.raw_detail = "Reported to captain"
+                if track.pending_finish_report and track.workflow_finished:
+                    track.pending_finish_report = False
+                    if eff_parent:
+                        pulses.append(
+                            CommPulse(
+                                id=self._next_pulse_id(),
+                                from_id=cid,
+                                to_id=eff_parent,
+                                kind="report",
+                                label="report",
+                                created_at=now,
+                                ttl=3.6,
+                            )
+                        )
 
         # Prune long-dead tracks (> 2h old and not active) so RAM never grows unboundedly
         stale_tracks = [
@@ -1895,6 +2039,8 @@ class AntigravityAdapter(AgentAdapter):
                     if was_live and target.last_replied_peer_ts.get(cid, -1.0) < ev_ts:
                         target.zone = "working"
                         target.activity = "thinking"
+                        target.workflow_finished = False
+                        target.pending_finish_report = False
                         target.raw_detail = "Working for captain"
                         target.updated_at = now
                         target.turn_started_at = now
@@ -2119,6 +2265,8 @@ class AntigravityAdapter(AgentAdapter):
                 track.last_user_input_at = now
             if track.last_tool_at > now + 5.0:
                 track.last_tool_at = now
+            if track.last_workflow_at > now + 5.0:
+                track.last_workflow_at = now
             # Expire stale peer consultation / broadcast / answering waits (> 4 min or backward clock jump) or missing peer target
             if track.awaiting_peers:
                 track.awaiting_peers = {

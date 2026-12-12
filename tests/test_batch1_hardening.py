@@ -842,6 +842,192 @@ class Batch1HardeningTests(unittest.TestCase):
                 self.assertFalse(snap["pulses"][0]["id"].startswith("agy-"), f"Pulse ID leaked vendor prefix: {snap['pulses'][0]['id']}")
                 self.assertTrue(snap["pulses"][0]["id"].startswith("p-"))
 
+    def test_run_workflow_subagents_without_parent_id_and_finish_tool_retire(self) -> None:
+        """Antigravity run_workflow workers have agent_name!='' with empty parent_conversation_id & end via `finish`."""
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            app_root = Path(td) / "antigravity"
+            brain = app_root / "brain"
+            brain.mkdir(parents=True)
+            db_path = app_root / "conversation_summaries.db"
+            t_now = time.time()
+
+            cap_wf = "11111111-1111-4111-8111-111111111111"
+            cap_idle = "22222222-2222-4222-8222-222222222222"
+            sub_live = "33333333-3333-4333-8333-333333333333"
+            sub_just_done = "44444444-4444-4444-8444-444444444444"
+            sub_old_done = "55555555-5555-4555-8555-555555555555"
+            sub_orphan = "66666666-6666-4666-8666-666666666666"
+
+            def _write_tr(cid: str, events: list[dict], mtime: float) -> None:
+                p = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+                os.utime(p, (mtime, mtime))
+
+            iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+            _write_tr(cap_wf, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 60), "content": "Run parallel audit"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 50), "tool_calls": [{"name": "run_workflow", "args": {"Description": "Audit batch"}}]},
+            ], t_now - 10)
+            _write_tr(cap_idle, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 120), "content": "Old task"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 110), "content": "All done!"},
+            ], t_now - 110)
+            _write_tr(sub_live, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 20), "content": "Analyze chunk 1"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 5), "tool_calls": [{"name": "read_file", "args": {"Path": "/workspace/a.txt"}}]},
+            ], t_now - 5)
+            _write_tr(sub_just_done, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 20), "content": "Analyze chunk 2"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 6), "tool_calls": [{"name": "finish", "args": {"result": "ok"}}]},
+                {"step_index": 2, "type": "GENERIC", "created_at": iso(t_now - 5), "content": "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\nTask is complete. Summarize what you did and do not call any more tools."},
+            ], t_now - 5)
+            _write_tr(sub_old_done, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 60), "content": "Analyze chunk 3"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 46), "tool_calls": [{"name": "finish", "args": {"result": "ok"}}]},
+                {"step_index": 2, "type": "GENERIC", "created_at": iso(t_now - 45), "content": "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\nTask is complete. Summarize what you did and do not call any more tools."},
+            ], t_now - 45)
+            _write_tr(sub_orphan, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 10), "content": "Orphan workflow worker"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 4), "tool_calls": [{"name": "read_file", "args": {"Path": "/workspace/b.txt"}}]},
+            ], t_now - 4)
+
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, project_id TEXT, "
+                "workspace_uris TEXT, parent_conversation_id TEXT, agent_name TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (cap_wf, "Workflow Boss", "Workflow Boss", "proj-wf-1", "", "", ""),
+                    (cap_idle, "Idle Neighbor", "Idle Neighbor", "proj-wf-1", "", "", ""),
+                    (sub_live, "", "Analyze chunk 1", "proj-wf-1", "", "", "research"),
+                    (sub_just_done, "", "Analyze chunk 2", "proj-wf-1", "", "", "research"),
+                    (sub_old_done, "", "Analyze chunk 3", "proj-wf-1", "", "", "research"),
+                    (sub_orphan, "", "Orphan workflow worker", "proj-unmatched", "", "", "research"),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            pf = PrivacyFilter(Path(td) / "privacy.json")
+            pf.set_mode("full")
+            ad = AntigravityAdapter(privacy=pf, brain_dirs=[brain], subagent_retire_seconds=25.0)
+            crews, _ = ad.poll(now=t_now)
+            by_id = {c.id: c for c in crews}
+
+            # 1) Live workflow worker MUST attach to cap_wf (NOT cap_idle, NOT misclassified as Captain!)
+            self.assertIn(sub_live, by_id)
+            self.assertTrue(by_id[sub_live].is_subagent)
+            self.assertEqual(by_id[sub_live].parent_id, cap_wf)
+            self.assertEqual(by_id[sub_live].role, "research")
+            self.assertEqual(by_id[sub_live].zone, "working")
+
+            # 2) Just-finished workflow worker (`finish` + `Task is complete.`) MUST be ready & idle (NOT stuck `Using finish`!)
+            self.assertIn(sub_just_done, by_id)
+            self.assertTrue(by_id[sub_just_done].is_subagent)
+            self.assertEqual(by_id[sub_just_done].parent_id, cap_wf)
+            self.assertEqual(by_id[sub_just_done].zone, "ready")
+            self.assertEqual(by_id[sub_just_done].activity, "idle")
+            self.assertNotIn("Using finish", by_id[sub_just_done].detail)
+
+            # 3) Old finished workflow worker (45s > 25s retire) MUST be retired completely!
+            self.assertNotIn(sub_old_done, by_id, "Finished run_workflow subagent lingered past retire window!")
+
+            # 4) Unmatched-project workflow worker MUST still be is_subagent=True (never promoted to Captain!)
+            self.assertIn(sub_orphan, by_id)
+            self.assertTrue(by_id[sub_orphan].is_subagent)
+            self.assertEqual(by_id[sub_orphan].role, "research")
+
+    def test_run_workflow_edge_cases_captain_finish_rewake_ranking_and_titled_worker(self) -> None:
+        """Verify all Red-Team edge cases: Captain `finish` not hijacked, re-woken subagent stays working,
+        active `run_workflow` captain beats older workflow captain, and titled workflow worker stays subagent."""
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            app_root = Path(td) / "antigravity"
+            brain = app_root / "brain"
+            brain.mkdir(parents=True)
+            db_path = app_root / "conversation_summaries.db"
+            t_now = time.time()
+            iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+            cap_old_wf = "aaaa1111-1111-4111-8111-111111111111"
+            cap_new_wf = "bbbb2222-2222-4222-8222-222222222222"
+            cap_mcp_fin = "cccc3333-3333-4333-8333-333333333333"
+            sub_titled = "dddd4444-4444-4444-8444-444444444444"
+            sub_rewoken = "eeee5555-5555-4555-8555-555555555555"
+
+            def _write_tr(cid: str, events: list[dict], mtime: float) -> None:
+                p = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+                os.utime(p, (mtime, mtime))
+
+            # Captain A ran run_workflow 5 min ago, now actively editing files (newer updated_at!)
+            _write_tr(cap_old_wf, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 310), "content": "Old wf"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 300), "tool_calls": [{"name": "run_workflow", "args": {"Description": "Old"}}]},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 2), "tool_calls": [{"name": "edit_file", "args": {"Path": "/workspace/x.py"}}]},
+            ], t_now - 2)
+            # Captain B just launched run_workflow 15s ago (currently waiting -> older updated_at than Captain A!)
+            _write_tr(cap_new_wf, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 20), "content": "New wf"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 15), "tool_calls": [{"name": "run_workflow", "args": {"Description": "New"}}]},
+            ], t_now - 15)
+            # Captain C calls a custom MCP tool named `finish` -> MUST stay working (NEVER hijacked as subagent!)
+            _write_tr(cap_mcp_fin, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 10), "content": "Deploy"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 3), "tool_calls": [{"name": "finish", "args": {"release": "rc1"}}]},
+            ], t_now - 3)
+            # Titled workflow worker in same project -> MUST stay subagent and attach to cap_new_wf (NOT cap_old_wf!)
+            _write_tr(sub_titled, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 12), "content": "Check slice"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 4), "tool_calls": [{"name": "read_file", "args": {"Path": "/workspace/s.py"}}]},
+            ], t_now - 4)
+            # Subagent called `finish` and then got re-woken by SYSTEM_MESSAGE -> MUST stay working!
+            _write_tr(sub_rewoken, [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": iso(t_now - 25), "content": "First pass"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": iso(t_now - 10), "tool_calls": [{"name": "finish", "args": {"result": "pass1"}}]},
+                {"step_index": 2, "type": "SYSTEM_MESSAGE", "created_at": iso(t_now - 2), "content": f"[Message] sender={cap_new_wf} content=Do one more check"},
+            ], t_now - 2)
+
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, project_id TEXT, "
+                "workspace_uris TEXT, parent_conversation_id TEXT, agent_name TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (cap_old_wf, "Old WF Boss", "Old WF Boss", "proj-shared", "", "", ""),
+                    (cap_new_wf, "New WF Boss", "New WF Boss", "proj-shared", "", "", ""),
+                    (cap_mcp_fin, "Deploy Captain", "Deploy Captain", "proj-other", "", "", ""),
+                    (sub_titled, "Custom Worker Title", "Check slice", "proj-shared", "", "", "research"),
+                    (sub_rewoken, "", "First pass", "proj-shared", "", cap_new_wf, "research"),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            pf = PrivacyFilter(Path(td) / "privacy.json")
+            pf.set_mode("full")
+            ad = AntigravityAdapter(privacy=pf, brain_dirs=[brain], subagent_retire_seconds=25.0)
+            crews, _ = ad.poll(now=t_now)
+            by_id = {c.id: c for c in crews}
+
+            self.assertEqual(by_id[cap_mcp_fin].zone, "working", "Captain calling custom `finish` tool was hijacked to ready!")
+            self.assertFalse(by_id[cap_mcp_fin].is_subagent)
+            self.assertTrue(by_id[sub_titled].is_subagent, "Titled workflow worker was promoted to Captain!")
+            self.assertEqual(by_id[sub_titled].parent_id, cap_new_wf, "Older workflow captain stole active workflow worker!")
+            self.assertEqual(by_id[sub_rewoken].zone, "working", "Re-woken subagent was immediately re-killed by stale finish tool!")
+
 
 if __name__ == "__main__":
     unittest.main()
