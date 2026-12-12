@@ -304,6 +304,7 @@ class WorldEngine:
         wall_now = now if custom_now else time.time()
         now_arg = now if custom_now else None
         self.privacy.reload_if_changed()
+        start_privacy_mode = self.privacy.mode
         adapter = self.live_adapter if self.mode == "live" else self.demo_adapter
         t0 = time.perf_counter()
         crews, new_pulses = adapter.poll(now_arg)
@@ -402,48 +403,109 @@ class WorldEngine:
         if len(self._pulses) > 48:
             self._pulses = self._pulses[-48:]
 
-        if self.privacy.mode == "minimal":
+        eff_privacy_mode = self.privacy.mode
+        if eff_privacy_mode == "minimal":
             # Strip ALL raw caller/peer/parent IDs, runtimes, tools, and vendor sources over /api/state & /api/stream in Minimal mode
             id_map: Dict[str, str] = {}
             rev_map: Dict[str, str] = {}
             pulse_id_map: Dict[str, str] = {}
             with self.privacy._lock:
-                def _anon_id(raw_id: str) -> str:
+                def _anon_captain(raw_id: str) -> str:
                     if not raw_id:
                         return ""
                     if raw_id not in id_map:
                         id_map[raw_id] = f"crew-{self.privacy._slot_for_session(raw_id)}"
                     return id_map[raw_id]
 
+                def _anon_subagent(raw_id: str) -> str:
+                    if not raw_id:
+                        return ""
+                    if raw_id not in id_map:
+                        id_map[raw_id] = f"sub-{self.privacy._slot_for_subagent(raw_id)}"
+                    return id_map[raw_id]
+
+                def _anon_local(raw_id: str) -> str:
+                    if not raw_id:
+                        return ""
+                    if raw_id not in id_map:
+                        id_map[raw_id] = f"local-{self.privacy._slot_for_local(raw_id)}"
+                    return id_map[raw_id]
+
+                def _anon_ref(raw_id: str, prefer_subagent: bool = False) -> str:
+                    """Anonymize relational/pulse endpoints without letting ephemeral refs burn Captain slots."""
+                    if not raw_id:
+                        return ""
+                    if raw_id in id_map:
+                        return id_map[raw_id]
+                    if prefer_subagent and raw_id in self.privacy._subagent_slots:
+                        id_map[raw_id] = f"sub-{self.privacy._slot_for_subagent(raw_id)}"
+                    elif raw_id in self.privacy._session_slots:
+                        id_map[raw_id] = f"crew-{self.privacy._slot_for_session(raw_id)}"
+                    elif raw_id in self.privacy._subagent_slots:
+                        id_map[raw_id] = f"sub-{self.privacy._slot_for_subagent(raw_id)}"
+                    elif raw_id in self.privacy._local_slots:
+                        id_map[raw_id] = f"local-{self.privacy._slot_for_local(raw_id)}"
+                    elif prefer_subagent:
+                        id_map[raw_id] = f"sub-{self.privacy._slot_for_subagent(raw_id)}"
+                    else:
+                        id_map[raw_id] = f"ref-{self.privacy._slot_for_ref(raw_id)}"
+                    return id_map[raw_id]
+
+                # Pass 1: assign primary anonymized IDs strictly by lifecycle (Captains / Subagents / Local AI)
                 for c in crews:
-                    anon = _anon_id(c.id)
-                    rev_map[anon] = c.id
+                    if c.is_subagent:
+                        anon = _anon_subagent(c.id)
+                    elif c.source == "local_ai":
+                        anon = _anon_local(c.id)
+                    else:
+                        anon = _anon_captain(c.id)
+                    if anon:
+                        rev_map[anon] = c.id
+                # Pass 2: resolve relational links (active entities are already mapped above)
+                for c in crews:
                     if c.parent_id:
-                        _anon_id(c.parent_id)
+                        _anon_ref(c.parent_id)
                     if c.consulting_peer_id:
-                        _anon_id(c.consulting_peer_id)
+                        _anon_ref(c.consulting_peer_id)
                     if c.answering_peer_id:
-                        _anon_id(c.answering_peer_id)
+                        _anon_ref(c.answering_peer_id)
+                # Pass 3: anonymize pulses with isolated pulse counter & ref resolver
                 for p in self._pulses:
                     if p.id and p.id not in pulse_id_map:
-                        pulse_id_map[p.id] = f"p-{self.privacy._slot_for_session('pulse:' + p.id)}"
+                        pulse_id_map[p.id] = f"p-{self.privacy._slot_for_pulse(p.id)}"
                     if p.from_id:
-                        _anon_id(p.from_id)
+                        _anon_ref(p.from_id, prefer_subagent=(p.kind == "report"))
                     if p.to_id and p.to_id != "ARCHIVE":
-                        _anon_id(p.to_id)
+                        _anon_ref(p.to_id, prefer_subagent=(p.kind == "spawn"))
             self._minimal_id_rev = rev_map
             san_crews = []
             san_src_counts: Dict[str, int] = {}
             for c in crews:
                 mc = type(c)(**c.to_dict())
-                mc.id = id_map[c.id]
+                mc.id = id_map.get(c.id, "")
                 if mc.parent_id:
-                    mc.parent_id = id_map[mc.parent_id]
+                    mc.parent_id = id_map.get(mc.parent_id, "")
                 if mc.consulting_peer_id:
-                    mc.consulting_peer_id = id_map[mc.consulting_peer_id]
+                    mc.consulting_peer_id = id_map.get(mc.consulting_peer_id, "")
                 if mc.answering_peer_id:
-                    mc.answering_peer_id = id_map[mc.answering_peer_id]
-                is_local = c.source == "local_ai"
+                    mc.answering_peer_id = id_map.get(mc.answering_peer_id, "")
+                is_local = (c.source == "local_ai" and not mc.is_subagent)
+                if is_local:
+                    mc.name = "Local AI"
+                    mc.full_name = "Local AI"
+                elif start_privacy_mode != "minimal":
+                    # Guard against mid-tick external privacy.json reload flipping safe/full -> minimal
+                    mc.name = self.privacy.sanitize_session_name(
+                        c.id, "", is_subagent=mc.is_subagent, role=c.role, expanded=False
+                    )
+                    mc.full_name = mc.name
+                if start_privacy_mode != "minimal":
+                    if mc.project:
+                        with self.privacy._lock:
+                            already_min_proj = mc.project in self.privacy._project_slots.values()
+                        if not already_min_proj:
+                            mc.project = self.privacy.sanitize_project(mc.project)
+                    mc.detail = self.privacy.sanitize_detail(mc.activity, mc.detail)
                 mc.source = "local_ai" if is_local else "agent"
                 mc.tool = "local_ai" if is_local else "agent"
                 mc.role = "subagent" if mc.is_subagent else "captain"
@@ -463,8 +525,8 @@ class WorldEngine:
             for p in self._pulses:
                 np = type(p)(
                     id=pulse_id_map.get(p.id, "p-0"),
-                    from_id=(id_map[p.from_id] if p.from_id else ""),
-                    to_id=("ARCHIVE" if p.to_id == "ARCHIVE" else (id_map[p.to_id] if p.to_id else "")),
+                    from_id=(id_map.get(p.from_id, "") if p.from_id else ""),
+                    to_id=("ARCHIVE" if p.to_id == "ARCHIVE" else (id_map.get(p.to_id, "") if p.to_id else "")),
                     kind=p.kind,
                     label=("Past Log" if p.to_id == "ARCHIVE" else ("handoff" if p.kind in ("ask_live", "message") else p.kind)),
                     created_at=p.created_at,
@@ -479,7 +541,7 @@ class WorldEngine:
         active_count = sum(1 for c in crews if c.zone == "working")
         subagent_count = sum(1 for c in crews if c.is_subagent)
         tele = self.telemetry.sample(crews=crews, poll_ms=poll_ms, mode=self.mode, now=now_arg)
-        if self.privacy.mode != "full" and isinstance(tele, dict) and tele.get("log_file"):
+        if eff_privacy_mode != "full" and isinstance(tele, dict) and tele.get("log_file"):
             tele = dict(tele)
             tele["log_file"] = "logs/telemetry.jsonl"
 
@@ -493,7 +555,7 @@ class WorldEngine:
                 "active": active_count,
                 "subagents": subagent_count,
                 "source": effective_source,
-                "privacy_mode": self.privacy.mode,
+                "privacy_mode": eff_privacy_mode,
                 "avatar_theme": self.avatar_theme,
                 "outfit_mode": self.outfit_mode,
                 "wardrobe_seed": self.wardrobe_seed,

@@ -419,11 +419,24 @@ class WebhookAdapter(AgentAdapter):
         for entry in list(self._entries.values()):
             m = CrewMember(**entry.member.to_dict())
             m.project = self.privacy.sanitize_project(entry.raw_project)
+            is_loc = (m.source == "local_ai" and not m.is_subagent)
             m.name = self.privacy.sanitize_session_name(
-                m.id, entry.raw_name, project=entry.raw_project, is_subagent=m.is_subagent, role=m.role, expanded=False
+                m.id,
+                entry.raw_name,
+                project=entry.raw_project,
+                is_subagent=m.is_subagent,
+                role=m.role,
+                expanded=False,
+                is_local_station=is_loc,
             )
             m.full_name = self.privacy.sanitize_session_name(
-                m.id, entry.raw_name, project=entry.raw_project, is_subagent=m.is_subagent, role=m.role, expanded=True
+                m.id,
+                entry.raw_name,
+                project=entry.raw_project,
+                is_subagent=m.is_subagent,
+                role=m.role,
+                expanded=True,
+                is_local_station=is_loc,
             )
             m.detail = self.privacy.sanitize_detail(m.activity, entry.raw_detail)
             m.model = self.privacy.sanitize_model(m.model)

@@ -1137,6 +1137,7 @@ class LocalAIAdapter(AgentAdapter):
                     is_subagent=False,
                     role=st.role,
                     expanded=False,
+                    is_local_station=True,
                 )
                 safe_full = self.privacy.sanitize_session_name(
                     session_id=wid,
@@ -1145,6 +1146,7 @@ class LocalAIAdapter(AgentAdapter):
                     is_subagent=False,
                     role=st.role,
                     expanded=True,
+                    is_local_station=True,
                 )
                 safe_detail = self.privacy.sanitize_detail(activity, st.raw_detail)
                 crews.append(

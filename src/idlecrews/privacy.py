@@ -170,8 +170,16 @@ class PrivacyFilter:
         self._cfg: dict = dict(DEFAULT_PRIVACY_CONFIG)
         self._extra_re: Optional[re.Pattern[str]] = None
         self._session_slots: Dict[str, int] = {}
+        self._subagent_slots: Dict[str, int] = {}
+        self._pulse_slots: Dict[str, int] = {}
+        self._local_slots: Dict[str, int] = {}
+        self._ref_slots: Dict[str, int] = {}
         self._project_slots: Dict[str, str] = {}
         self._next_session_slot: int = 1
+        self._next_subagent_slot: int = 1
+        self._next_pulse_slot: int = 1
+        self._next_local_slot: int = 1
+        self._next_ref_slot: int = 1
         self._next_project_slot: int = 0
         self._ensure_config()
         self.reload_if_changed(force=True)
@@ -294,17 +302,75 @@ class PrivacyFilter:
                 except OSError:
                     pass
 
+    @staticmethod
+    def _lru_slot(store: Dict[str, int], next_val: int, key: str, max_entries: int = 2000) -> Tuple[int, int]:
+        if key in store:
+            val = store.pop(key)
+            store[key] = val
+            return val, next_val
+        val = next_val
+        store[key] = val
+        while len(store) > max_entries:
+            store.pop(next(iter(store)), None)
+        return val, next_val + 1
+
+    def _evict_captain_slot(self, session_id: str) -> None:
+        """Remove a reclassified subagent/local station from Captain slots and reclaim unoccupied tip slots."""
+        with self._lock:
+            popped = self._session_slots.pop(session_id, None)
+            if popped is not None and len(self._session_slots) < 2000:
+                max_live = max(self._session_slots.values(), default=0)
+                if self._next_session_slot > max_live + 1:
+                    self._next_session_slot = max_live + 1
+
     def _slot_for_session(self, session_id: str) -> int:
-        if session_id in self._session_slots:
-            val = self._session_slots.pop(session_id)
-            self._session_slots[session_id] = val
+        """Captain-only slot allocator (isolated from ephemeral subagents, pulses, local stations, and unmapped refs)."""
+        with self._lock:
+            self._subagent_slots.pop(session_id, None)
+            self._local_slots.pop(session_id, None)
+            self._ref_slots.pop(session_id, None)
+            val, self._next_session_slot = self._lru_slot(
+                self._session_slots, self._next_session_slot, session_id, max_entries=2000
+            )
             return val
-        val = self._next_session_slot
-        self._next_session_slot += 1
-        self._session_slots[session_id] = val
-        while len(self._session_slots) > 2000:
-            self._session_slots.pop(next(iter(self._session_slots)), None)
-        return val
+
+    def _slot_for_subagent(self, session_id: str) -> int:
+        """Subagent-only slot allocator (never consumes or evicts Captain slots)."""
+        with self._lock:
+            self._evict_captain_slot(session_id)
+            self._local_slots.pop(session_id, None)
+            self._ref_slots.pop(session_id, None)
+            val, self._next_subagent_slot = self._lru_slot(
+                self._subagent_slots, self._next_subagent_slot, session_id, max_entries=2000
+            )
+            return val
+
+    def _slot_for_pulse(self, pulse_id: str) -> int:
+        """Ephemeral pulse ID allocator (never consumes or evicts Captain/Subagent slots)."""
+        with self._lock:
+            val, self._next_pulse_slot = self._lru_slot(
+                self._pulse_slots, self._next_pulse_slot, pulse_id, max_entries=2000
+            )
+            return val
+
+    def _slot_for_local(self, station_id: str) -> int:
+        """Local AI pedestal slot allocator (isolated from walking Captains and ephemeral items)."""
+        with self._lock:
+            self._evict_captain_slot(station_id)
+            self._subagent_slots.pop(station_id, None)
+            self._ref_slots.pop(station_id, None)
+            val, self._next_local_slot = self._lru_slot(
+                self._local_slots, self._next_local_slot, station_id, max_entries=128
+            )
+            return val
+
+    def _slot_for_ref(self, ref_id: str) -> int:
+        """Unmapped/dangling external reference allocator (never pollutes Captain or Subagent slots)."""
+        with self._lock:
+            val, self._next_ref_slot = self._lru_slot(
+                self._ref_slots, self._next_ref_slot, ref_id, max_entries=2000
+            )
+            return val
 
     def _slot_for_project(self, project: str) -> str:
         if project in self._project_slots:
@@ -401,6 +467,7 @@ class PrivacyFilter:
         is_subagent: bool = False,
         role: str = "captain",
         expanded: bool = False,
+        is_local_station: bool = False,
     ) -> str:
         with self._lock:
             self.reload_if_changed()
@@ -412,9 +479,12 @@ class PrivacyFilter:
                 lim = 42 if expanded else 18
                 return self._thai_safe_trim(val, lim) if len(val) > lim else val
 
-            slot = self._slot_for_session(session_id)
-
             if is_subagent:
+                # Reclassify cleanly even on early return (e.g. Tick-1 DB lag race before role='research' hydrated)
+                self._evict_captain_slot(session_id)
+                self._local_slots.pop(session_id, None)
+                self._ref_slots.pop(session_id, None)
+                role_low = str(role or "").strip().lower()
                 role_names = {
                     "browser": "Browser",
                     "research": "Research",
@@ -424,7 +494,7 @@ class PrivacyFilter:
                     "clone": "Clone",
                     "gpu": "GPU Worker",
                 }
-                if self.mode != "minimal" and role.lower() not in role_names:
+                if self.mode != "minimal" and role_low not in role_names:
                     proj_sensitive = bool(self.mode == "safe" and project and self._match_sensitive_bucket(project))
                     sub_raw = " ".join(str(raw_title or "").strip().split())
                     if sub_raw and not proj_sensitive and not (self.mode == "safe" and self._match_sensitive_bucket(sub_raw)):
@@ -433,7 +503,41 @@ class PrivacyFilter:
                         if sub_clean and (self.mode == "full" or len(sub_clean) <= 32):
                             lim = 36 if expanded else 16
                             return self._thai_safe_trim(sub_clean, lim) if len(sub_clean) > lim else sub_clean
-                return role_names.get(role.lower(), f"Sub #{slot}")
+                role_label = role_names.get(role_low)
+                if role_label is not None:
+                    return role_label
+                return f"Sub #{self._slot_for_subagent(session_id)}"
+
+            if is_local_station:
+                self._evict_captain_slot(session_id)
+                self._subagent_slots.pop(session_id, None)
+                self._ref_slots.pop(session_id, None)
+                if self.mode == "minimal":
+                    return "Local AI"
+                text = " ".join(str(raw_title or "").strip()[:4096].split())
+                if self.mode == "safe" and self._match_sensitive_bucket(text):
+                    return "Local AI"
+                cleaned = self._strip_sensitive_tokens(text)
+                cleaned = re.sub(r"[<>`\"'{}[\]]+", " ", cleaned)
+                cleaned = " ".join(cleaned.split())
+                if not cleaned:
+                    return "Local AI"
+                if expanded:
+                    max_len = 44
+                else:
+                    try:
+                        max_len = min(20, max(12, int(float(self._cfg.get("max_label_len") or 18))))
+                    except (TypeError, ValueError, OverflowError):
+                        max_len = 18
+                if self.mode == "safe":
+                    safe_proj = self.sanitize_project(project)
+                    if safe_proj and safe_proj in ("Personal", "Private", "Finance", "Health"):
+                        return "Local AI"
+                    if len(cleaned) > 54:
+                        return "Local AI"
+                return cleaned if len(cleaned) <= max_len else self._thai_safe_trim(cleaned, max_len)
+
+            slot = self._slot_for_session(session_id)
 
             if self.mode == "minimal":
                 return f"Crew #{slot}"
