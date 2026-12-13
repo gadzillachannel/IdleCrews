@@ -35,12 +35,22 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 3. Launch **IdleCrews** from Start Menu (transparent overlay + system tray) or **IdleCrews (Demo Browser Preview)** *(works even if Live Mode is already running)*! All core features — including zero-Python **Grok Build (Cursor)** 1-click hook & **Auto-Launch with Antigravity** — work with zero Python installed *(only the optional `claude_code_hook.py` speed-boost script uses Python; Claude Code itself is already auto-detected with 0 hooks and 0 Python!)*.
    - *Windows SmartScreen note:* Because open-source community builds are unsigned until SignPath Foundation onboarding completes, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway** (100% open-source GPL-3.0, built transparently on GitHub Actions with `SHA256SUMS.txt`).
 
-### Option B — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)
+### Option B — macOS Floating Overlay via Homebrew (Zero Privacy Permissions — Apple Silicon & Intel)
+*(Homebrew tap launches with the upcoming `v1.0.3+` release — until then, use **Option C** below or compile `packaging/macos/overlay_mac.swift` directly with `swiftc`.)*
+```bash
+brew install gadzillachannel/tap/idlecrews
+idlecrews
+```
+- Compiles the single-file native Swift transparent overlay (`NSStatusItem` Menu Bar + `NSPanel` + `WKWebView`) locally with **0 macOS privacy prompts** (no Screen Recording, no Accessibility, zero Gatekeeper quarantine).
+- Includes drag/resize, size presets (`S`/`M`/`L`), Click-Through, **Auto-Launch with Antigravity**, **Only on AI Apps**, **4-Corner Dodge Mouse**, and click-to-focus AI app. *(Pixel-scanning Auto-Park / Jump to Blank Spot / Auto-Fit remain Windows-only to avoid recurring macOS Screen Recording prompts.)*
+- *Notes:* Homebrew 7.x may prompt to trust third-party taps (`brew trust`). On older Intel (`x86_64`) Macs without prebuilt Homebrew `python@3.12` bottles, you can use **Option C (`IdleCrews-v*-source.zip` + `Start_Mac.command`)** below for instant Browser/OBS mode without compiling Python from source.
+
+### Option C — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)
 - Download **`IdleCrews-v*-source.zip`** from **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** and extract it first (`Extract All...`).
 - **Windows:** Double-click **`Start_Overlay.bat`** (full transparent desktop overlay + system tray; creates private `.venv` automatically) or **`Start_Preview.bat`** (zero-install browser preview).
-- **macOS (Intel & Apple Silicon — Browser Preview & OBS Mode):**
+- **macOS (Fallback — Browser Preview & OBS Mode):**
   - Double-click **`Start_Mac.command`** (or in Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`).
-  - *Current macOS mode:* Opens the live 3D studio in your default browser (and supports transparent 60 FPS OBS Browser Source). Press **`Ctrl+C`** in Terminal to stop the local server. Full auto-parking desktop overlay is Windows-only; a lightweight zero-permission macOS Manual Overlay (via Homebrew) is tracked in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+  - Opens the live 3D studio in your default browser (and supports transparent 60 FPS OBS Browser Source). Press **`Ctrl+C`** in Terminal to stop the local server.
   - *macOS Gatekeeper note:* On macOS 15 Sequoia+, if blocked on first launch, open **System Settings → Privacy & Security → Open Anyway**, or run the `xattr` one-liner above.
   - Or run directly: `PYTHONPATH=src python3 -m idlecrews --mode live`
 - **Linux (Desktop & Headless — Browser Preview & OBS Mode):**
@@ -50,8 +60,9 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
 ### 🇹🇭 เริ่มใช้งานด่วน (ภาษาไทย)
 1. **อยากลองเล่นก่อนใน 2 วินาที (ไม่ต้องโหลด):** เปิด **[Live Web Demo](https://gadzillachannel.github.io/IdleCrews/)**
 2. **Windows (ง่ายสุด ไม่ต้องลง Python — ได้โหมด Overlay ลอยบนจอเต็มรูปแบบ):** โหลด **`IdleCrews-v*-windows-setup.exe`** จาก **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งได้เลย *(หากขึ้นจอฟ้า SmartScreen กด **More info → Run anyway**)*
-3. **macOS / Linux (โหมดเบราว์เซอร์ & OBS):** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`Start_Mac.command`** หรือ **`./Start_Linux.sh`** *(กด `Ctrl+C` ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
-4. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Grok Build (Cursor เดิม) / ComfyUI / OBS): **[README.th.md](README.th.md)**
+3. **macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew — เปิดให้ใช้ตั้งแต่รุ่น `v1.0.3+`):** รัน `brew install gadzillachannel/tap/idlecrews && idlecrews` *(หรือใช้ `IdleCrews-v*-source.zip` + `Start_Mac.command` สำหรับโหมดเบราว์เซอร์ & OBS ทันที)*
+4. **Linux (โหมดเบราว์เซอร์ & OBS):** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`./Start_Linux.sh`** *(กด `Ctrl+C` ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
+5. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Grok Build (Cursor เดิม) / ComfyUI / OBS): **[README.th.md](README.th.md)**
 
 ---
 
@@ -104,11 +115,11 @@ Capture IdleCrews cleanly on YouTube (16:9), Twitch, or TikTok/Shorts/Reels (9:1
 
 - **Orbit 360°:** Left-drag anywhere on the 3D stage.
 - **Zoom:** Mouse wheel / trackpad pinch-scroll.
-- **Playful Reaction / Acknowledge:** Click any crew to make them hop & react; click a finished crew at the Center HUB to send them to rest in the Communal Lounge (and focus the matching AI window on Windows).
+- **Playful Reaction / Acknowledge:** Click any crew to make them hop & react; click a finished crew at the Center HUB to send them to rest in the Communal Lounge (and focus/activate the matching AI app on Windows & macOS Desktop Overlay).
 - **Custom Alias:** Double-click any crew to rename them in a clean inline modal.
-- **Move Overlay (Windows):** Drag the top-left `⋮⋮ Move` pill, or **Right-Drag / Middle-Drag / Shift+Left-Drag** directly on the stage.
-- **Quick Settings Menu:** Right-click the stage (or click `⚙️ Menu`) to toggle Mode, Demo Actions, Avatar Theme, Appearance (Auto/Dark/Light), Language, Auto-Park, Bouncy Dodge Mouse, Only on AI Apps, Click-Through, Size, Revoke Screen Scan, or **`✕ Exit`**.
-- **Unlocking Click-Through:** **Left-click** the IdleCrews System Tray icon (check the `^` overflow arrow near the Windows clock) to immediately bring the overlay to the front and unlock Click-Through.
+- **Move Overlay (Windows & macOS):** Drag the top-left `⋮⋮ Move` pill, or **Right-Drag / Middle-Drag / Shift+Left-Drag** directly on the stage.
+- **Quick Settings Menu:** Right-click the stage (or click `⚙️ Menu`) to toggle Mode, Demo Actions, Avatar Theme, Appearance (Auto/Dark/Light), Language, Auto-Park *(Windows)*, Bouncy Dodge Mouse, Only on AI Apps, Auto-Launch with Antigravity, Click-Through, Size, Revoke Screen Scan *(Windows)*, or **`✕ Exit`**.
+- **Unlocking Click-Through:** **Left-click** the IdleCrews System Tray icon on Windows (check the `^` overflow arrow near the clock), or click the IdleCrews **Menu Bar** icon on macOS to immediately unlock Click-Through.
 - **Catching Bouncy Dodge Mouse:** Hold **`Shift`** to pause dodging and grab/click the overlay.
 
 ---
@@ -117,7 +128,7 @@ Capture IdleCrews cleanly on YouTube (16:9), Twitch, or TikTok/Shorts/Reels (9:1
 
 See **[SECURITY.md](SECURITY.md)** and **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for full technical details.
 
-- **Localhost-only by default:** Binds strictly to `127.0.0.1:47821` (refuses non-loopback `--host` unless `--allow-lan` is explicitly passed). Protected against DNS Rebinding (`Host` header validation) and Cross-Site POST CSRF (`Origin`/`Referer`/`Sec-Fetch-Site` + `Content-Type: application/json` enforcement). Even with `--allow-lan`, `/api/privacy`, `/api/rename`, `/api/hooks/cursor`, and `/api/overlay/*` remain strictly loopback-only.
+- **Localhost-only by default:** Binds strictly to `127.0.0.1:47821` (refuses non-loopback `--host` unless `--allow-lan` is explicitly passed). Protected against DNS Rebinding (`Host` header validation) and Cross-Site POST CSRF (`Origin`/`Referer`/`Sec-Fetch-Site` + `Content-Type: application/json` enforcement). Even with `--allow-lan`, `/api/privacy`, `/api/rename`, `/api/hooks/cursor`, `/api/hooks/antigravity`, and `/api/overlay/*` remain strictly loopback-only.
 - **Zero-Token Local Privacy Filter:** Starts in **`Safe`** mode by default — strips OS file paths, database URIs (`postgres://`, `mongodb+srv://`, `redis://`), IPv4 addresses, `host:port`, phone numbers, emails, API tokens (`sk-`, `sk_live_`, `whsec_`, `hf_`, `ghp_`, `gho_`, `npm_`, `glpat-`, `gsk_`, JWTs), and personal/financial keywords locally.
 - **Win32 API Transparency (Windows Overlay Only — Inspectable Plain Python):**
 
@@ -162,7 +173,9 @@ Architecture overview: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · Relea
 - **Uninstall / Clean Removal (Windows):**
   - If installed via **`IdleCrews-v*-windows-setup.exe`**: uninstall normally via **Windows Settings → Apps → Installed Apps → IdleCrews** (automatically stops the overlay, cleans hooks, and asks whether to remove `%LOCALAPPDATA%\IdleCrews\`).
   - If using the **Portable ZIP** or **Source ZIP**: double-click **`Uninstall_Cleanup.bat`** to stop IdleCrews, remove any optional Antigravity / Claude Code / Cursor hooks, and optionally delete `%LOCALAPPDATA%\IdleCrews\`. Then delete the IdleCrews folder.
-- **Uninstall (macOS / Linux):** Run `python3 examples/claude_code_hook.py --uninstall` / `python3 examples/cursor_hook.py --uninstall` (if enabled), `python3 src/idlecrews/sync_titles.py --uninstall-hook` (if enabled), and delete the IdleCrews folder plus `~/Library/Application Support/IdleCrews` (macOS) or `~/.local/share/idlecrews` (Linux).
+- **Uninstall (macOS / Linux):**
+  - If installed via Homebrew (macOS): run `idlecrews --uninstall-cleanup && brew uninstall idlecrews`, and optionally delete `~/Library/Application Support/IdleCrews`.
+  - If using the Source ZIP (macOS / Linux): run `python3 examples/claude_code_hook.py --uninstall` / `python3 examples/cursor_hook.py --uninstall` (if enabled), `python3 src/idlecrews/sync_titles.py --uninstall-hook` (if enabled), and delete the IdleCrews folder plus `~/Library/Application Support/IdleCrews` (macOS) or `~/.local/share/idlecrews` (Linux).
 
 ---
 

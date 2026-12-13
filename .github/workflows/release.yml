@@ -46,6 +46,12 @@ jobs:
           assert f"FileVersion', '{fv}'" in vi and f"ProductVersion', '{v}'" in vi, f"version_info.txt string mismatch for {v} (expected FileVersion '{fv}')"
           iss = pathlib.Path("packaging/IdleCrews.iss").read_text(encoding="utf-8")
           assert f'#define AppVersion "{v}"' in iss, f"IdleCrews.iss AppVersion out of sync with {v}"
+          swift = pathlib.Path("packaging/macos/overlay_mac.swift").read_text(encoding="utf-8")
+          m_sw = re.search(r'kFallbackVersion\s*=\s*"([^"]+)"', swift)
+          assert m_sw and m_sw.group(1) == v, f"overlay_mac.swift kFallbackVersion {m_sw.group(1) if m_sw else None} != {v}"
+          import plistlib
+          pl = plistlib.loads(pathlib.Path("packaging/macos/Info.plist").read_bytes())
+          assert pl.get("CFBundleShortVersionString") == v and pl.get("CFBundleVersion") == v, f"Info.plist version mismatch: {pl}"
           print(v)
           '@ | python -
           if ($LASTEXITCODE -ne 0 -or -not $ver) { exit 1 }
@@ -243,3 +249,61 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: release_files/*
+
+  # Optional Homebrew Tap auto-bump (gadzillachannel/homebrew-tap Formula/idlecrews.rb).
+  # Activates automatically once the tap repository exists and you configure:
+  #   Variables: HOMEBREW_TAP_ENABLED=true, HOMEBREW_TAP_REPO=gadzillachannel/homebrew-tap
+  #   Secret:    HOMEBREW_TAP_TOKEN (fine-grained PAT with Contents: Read & Write on the tap repo)
+  update-homebrew-tap:
+    needs: [build-artifacts, publish-github-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && vars.HOMEBREW_TAP_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute release tag tarball SHA256 & render Formula
+        id: formula
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAR_URL="https://github.com/${REPO_SLUG}/archive/refs/tags/v${REL_VER}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 3 "$TAR_URL" -o release_tag.tar.gz
+          export TAR_SHA="$(sha256sum release_tag.tar.gz | awk '{print $1}')"
+          echo "sha256=${TAR_SHA}"
+          python3 - <<'PY'
+          import os, pathlib
+          tmpl = pathlib.Path("packaging/homebrew/idlecrews.rb.tmpl").read_text(encoding="utf-8")
+          rendered = tmpl.replace("__VERSION__", os.environ["REL_VER"]).replace("__SHA256__", os.environ["TAR_SHA"])
+          assert "__VERSION__" not in rendered and "__SHA256__" not in rendered, "Unreplaced placeholder in rendered Formula!"
+          pathlib.Path("rendered_idlecrews.rb").write_text(rendered, encoding="utf-8")
+          PY
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c rendered_idlecrews.rb
+          fi
+
+      - name: Checkout Homebrew Tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO || 'gadzillachannel/homebrew-tap' }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Formula/idlecrews.rb and push
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p homebrew-tap/Formula
+          cp rendered_idlecrews.rb homebrew-tap/Formula/idlecrews.rb
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet Formula/idlecrews.rb && [ -z "$(git ls-files --others --exclude-standard Formula/idlecrews.rb)" ]; then
+            echo "Formula already up to date."
+            exit 0
+          fi
+          git add Formula/idlecrews.rb
+          git commit -m "idlecrews ${REL_VER}"
+          git push origin HEAD

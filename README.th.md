@@ -21,6 +21,12 @@
 
 ### 1. เลือกวิธีติดตั้งที่สะดวกที่สุด
 - **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin และเพิ่ม `IdleCrews.exe` เข้า User PATH อัตโนมัติ — ใช้งานเชื่อม Grok Build/Cursor และ Auto-Launch กับ Antigravity ได้ครบโดยไม่ต้องลง Python; มีเพียงฮุกเสริมความไว `claude_code_hook.py` ที่ใช้ Python แต่ปกติ Claude Code ถูกตรวจจับอัตโนมัติโดยไม่ต้องลงฮุกอยู่แล้ว)*
+- **วิธีที่ง่ายที่สุดบน macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew — เปิดให้ใช้ตั้งแต่รุ่น `v1.0.3+`):**
+  ```bash
+  brew install gadzillachannel/tap/idlecrews
+  idlecrews
+  ```
+  ได้หน้าต่างลอยโปร่งใสแท้บน macOS + ไอคอน Menu Bar โดย **ไม่เด้งขอสิทธิ์ Screen Recording / Accessibility เลย** (ลากย้าย, ปรับขนาด S/M/L, Click-Through, Auto-Launch กับ Antigravity, เฉพาะแอป AI, โดดหนีเมาส์ 4 มุม, คลิกสลับแอป AI — ส่วนโหมดสแกนพิกเซลพื้นที่ว่าง Auto-Park มีเฉพาะบน Windows) *(หมายเหตุ: ก่อนออกรุ่น `v1.0.3+` หรือสำหรับเครื่อง Intel `x86_64` ที่ไม่มี bottle `python@3.12` สำเร็จรูป สามารถใช้ไฟล์ `IdleCrews-v*-source.zip` + `Start_Mac.command` ด้านล่างเพื่อเปิดโหมดเบราว์เซอร์/OBS ทันที; Homebrew 7.x อาจถามยืนยัน `brew trust` สำหรับ tap ภายนอก)*
 - **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.9 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)
@@ -31,7 +37,7 @@
   2. หาก Windows ขึ้นจอสีฟ้า *"Windows protected your PC"* ให้กด **More info → Run anyway** (โค้ดเปิดเผย 100% สามารถตรวจทุกบรรทัดและเทียบค่า `SHA256SUMS.txt` ได้)
   3. เปิดครั้งแรกจะติดตั้งส่วนเสริมในโฟลเดอร์แยกอัตโนมัติ (~15–30 วินาที ครั้งต่อไปเปิดทันที)
 - **Windows (โหมดดูผ่านเบราว์เซอร์ ไม่ต้องติดตั้งเสริม):** ดับเบิลคลิก **`Start_Preview.bat`**
-- **macOS (โหมดเบราว์เซอร์ & OBS):** ดับเบิลคลิก **`Start_Mac.command`** เพื่อเปิดเวที 3D บนเบราว์เซอร์และใช้งานร่วมกับ OBS Browser Source *(กด **`Ctrl+C`** ในหน้าต่าง Terminal เพื่อปิดเซิร์ฟเวอร์ — ปัจจุบันโหมด Overlay ลอยบนจออัตโนมัติรองรับเฉพาะ Windows ส่วนโหมด macOS Manual Overlay แบบไม่ขอสิทธิ์ความเป็นส่วนตัวกำลังวางแผนทำผ่าน Homebrew; หาก macOS Gatekeeper บล็อกครั้งแรก บน macOS 15 Sequoia+ ไปที่ **System Settings → Privacy & Security → Open Anyway** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)*
+- **macOS (ทางเลือกสำรองผ่าน Source ZIP — โหมดเบราว์เซอร์ & OBS):** ดับเบิลคลิก **`Start_Mac.command`** เพื่อเปิดเวที 3D บนเบราว์เซอร์และใช้งานร่วมกับ OBS Browser Source *(กด **`Ctrl+C`** ในหน้าต่าง Terminal เพื่อปิดเซิร์ฟเวอร์; หาก macOS Gatekeeper บล็อกครั้งแรก บน macOS 15 Sequoia+ ไปที่ **System Settings → Privacy & Security → Open Anyway** หรือรันใน Terminal: `xattr -dr com.apple.quarantine . && chmod +x Start_Mac.command && ./Start_Mac.command`)*
 - **Linux (โหมดเบราว์เซอร์ & OBS):** รัน `chmod +x Start_Linux.sh && ./Start_Linux.sh` *(กด **`Ctrl+C`** ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
 
 ### 3. ลองเล่นทันที (แม้ยังไม่ได้เปิดแอป AI!)
@@ -41,7 +47,7 @@
 
 ---
 
-## การควบคุมและเมนูใช้งาน (Windows Overlay)
+## การควบคุมและเมนูใช้งาน (Windows & macOS Overlay)
 
 | การกระทำ | วิธีทำ |
 | --- | --- |
@@ -50,10 +56,10 @@
 | **ย้ายตำแหน่งหน้าต่าง** | ลากปุ่ม `⋮⋮ ย้าย` มุมบนซ้าย หรือ **คลิกขวาลาก / กด Shift+คลิกซ้ายลาก** บนเวที |
 | **เปิดเมนูด่วน (Quick Menu)** | **คลิกขวา** บนเวที หรือกดปุ่ม `⚙️ เมนู` |
 | **เปลี่ยนชื่อน้องๆ** | ดับเบิลคลิกที่ตัวละคร |
-| **กดให้ตัวละครทักทาย / ไปพัก** | คลิกที่ตัวละคร (หากทำงานเสร็จที่ฮับ น้องจะเดินไปนั่งพักที่โซนเลานจ์) |
-| **ปลดล็อกโหมดคลิกทะลุ (Click-Through)** | คลิกซ้ายที่ไอคอน IdleCrews ในถาดระบบมุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) |
+| **กดให้ตัวละครทักทาย / ไปพัก** | คลิกที่ตัวละคร (หากทำงานเสร็จที่ฮับ น้องจะเดินไปนั่งพักที่โซนเลานจ์ พร้อมสลับไปยังแอป AI ที่เกี่ยวข้อง) |
+| **ปลดล็อกโหมดคลิกทะลุ (Click-Through)** | บน Windows: คลิกซ้ายที่ไอคอน IdleCrews ในถาดระบบมุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) · บน macOS: คลิกไอคอน IdleCrews บน **Menu Bar** ด้านบน |
 | **จับน้องตอนเปิดโหมด `🏀 โดดหนีเมาส์`** | กดปุ่ม **`Shift`** ค้างไว้เพื่อหยุดน้องชั่วคราว |
-| **ปิดโปรแกรม** | คลิกขวาบนเวที → กด **`✕ ปิดแอป`** ด้านล่างเมนู (หรือคลิกขวาไอคอนมุมขวาล่าง → **`ออกจาก IdleCrews`**) |
+| **ปิดโปรแกรม** | คลิกขวาบนเวที → กด **`✕ ปิดแอป`** ด้านล่างเมนู (หรือปิดจากไอคอนถาดระบบบน Windows / Menu Bar บน macOS) |
 
 ---
 
@@ -90,6 +96,8 @@
   - หากติดตั้งผ่าน **`IdleCrews-v*-windows-setup.exe`**: ถอนการติดตั้งได้จาก Windows **Settings → Installed Apps** (ตัวถอนการติดตั้งจะปิดโปรแกรม ลบฮุกเสริม และถามว่าจะลบ `%LOCALAPPDATA%\IdleCrews\` หรือไม่ให้อัตโนมัติ)
   - หากใช้แบบ Portable ZIP หรือ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย
 - **รายละเอียดความปลอดภัย & Win32 API:** อ่านเพิ่มเติมได้ใน **[SECURITY.md](SECURITY.md)** และ **[CHANGELOG.md](CHANGELOG.md)**
-- **ลบโปรแกรม (macOS / Linux):** รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) และ `python3 src/idlecrews/sync_titles.py --uninstall-hook` (หากเคยเปิด Auto-Launch) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
+- **ลบโปรแกรม (macOS / Linux):**
+  - หากติดตั้งผ่าน Homebrew (macOS): รัน `idlecrews --uninstall-cleanup && brew uninstall idlecrews` แล้วลบโฟลเดอร์ `~/Library/Application Support/IdleCrews` หากต้องการล้างข้อมูลทั้งหมด
+  - หากใช้แบบ Source ZIP (macOS / Linux): รัน `python3 examples/cursor_hook.py --uninstall` / `python3 examples/claude_code_hook.py --uninstall` (หากเคยติดตั้ง) และ `python3 src/idlecrews/sync_titles.py --uninstall-hook` (หากเคยเปิด Auto-Launch) แล้วลบโฟลเดอร์ IdleCrews พร้อมโฟลเดอร์ข้อมูล `~/Library/Application Support/IdleCrews` (macOS) หรือ `~/.local/share/idlecrews` (Linux)
 
 ลิขสิทธิ์โอเพนซอร์ส **GPL-3.0** — Copyright (c) 2026 **Gadzilla Channel**

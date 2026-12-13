@@ -340,6 +340,10 @@ def _spawn_idlecrews_overlay() -> bool:
                 return True
             except Exception:
                 return False
+    elif sys.platform == "darwin":
+        env["PYTHONUTF8"] = "1"
+        cmd = [sys.executable, "-m", "idlecrews", "--overlay", "--mode", "live"]
+        kwargs["start_new_session"] = True
     else:
         cmd = [sys.executable, "-m", "idlecrews", "--mode", "live"]
         kwargs["start_new_session"] = True

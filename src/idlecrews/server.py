@@ -6,6 +6,7 @@ import ipaddress
 import json
 import math
 import mimetypes
+import os
 import socket
 import sys
 import threading
@@ -14,7 +15,7 @@ import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Literal, Optional, Tuple
+from typing import Any, Dict, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
 from idlecrews.engine import WorldEngine
@@ -23,6 +24,23 @@ from idlecrews.paths import get_logs_dir
 _CLIPBOARD_LOCK = threading.Lock()
 _HOOK_LOCK = threading.Lock()
 _WIN_CLIPBOARD_DLLS: Optional[Tuple[Any, Any]] = None
+
+
+def _is_antigravity_hook_installed(hooks_path: Path) -> bool:
+    """Return True iff ~/.gemini/config/hooks.json has an enabled idlecrews-title-sync entry."""
+    if not hooks_path.is_file():
+        return False
+    try:
+        raw_txt = hooks_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
+        if not raw_txt.strip():
+            return False
+        raw_h = json.loads(raw_txt)
+        if not isinstance(raw_h, dict):
+            return False
+        ent = raw_h.get("idlecrews-title-sync")
+        return isinstance(ent, dict) and ent.get("enabled", True) is not False
+    except Exception:
+        return False
 
 
 def _get_win_clipboard_dlls() -> Tuple[Any, Any]:
@@ -454,6 +472,40 @@ class IdleCrewsServer:
                     self._send_json(det)
                     return
 
+                if path == "/api/hooks/antigravity":
+                    if not self._is_loopback_client():
+                        self._send_json({"ok": False, "error": "loopback only"}, status=403)
+                        return
+                    try:
+                        from idlecrews.paths import get_config_dir, get_repo_root
+
+                        ag_dirs = getattr(srv.engine.live_adapter, "brain_dirs", None) or [srv.engine.live_adapter.brain_dir]
+                        ag_installed = any(d.exists() or d.parent.exists() for d in ag_dirs)
+                        cfg_path = get_config_dir(get_repo_root()) / "overlay.json"
+                        hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
+                        enabled = False
+                        hook_installed = False
+                        with _HOOK_LOCK:
+                            if cfg_path.is_file():
+                                try:
+                                    raw_txt = cfg_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
+                                    if raw_txt.strip():
+                                        raw_cfg = json.loads(raw_txt)
+                                        if isinstance(raw_cfg, dict):
+                                            enabled = bool(raw_cfg.get("auto_launch_with_antigravity", False))
+                                except Exception:
+                                    enabled = False
+                            hook_installed = _is_antigravity_hook_installed(hooks_path)
+                        self._send_json({
+                            "ok": True,
+                            "installed": hook_installed,
+                            "enabled": bool(enabled and hook_installed),
+                            "antigravity_installed": ag_installed,
+                        })
+                    except Exception:
+                        self._send_json({"ok": False, "error": "failed to read hook state"}, status=500)
+                    return
+
                 if path == "/api/style":
                     with srv._lock:
                         st_out = srv.engine.get_style()
@@ -881,6 +933,108 @@ class IdleCrewsServer:
                         )
                     except Exception:
                         self._send_json({"ok": False, "error": "hook setup failed"}, status=500)
+                    return
+
+                if path == "/api/hooks/antigravity":
+                    if not self._is_loopback_client():
+                        self._send_json({"ok": False, "error": "loopback only"}, status=403)
+                        return
+                    if srv.overlay_bridge is not None and hasattr(srv.overlay_bridge, "_check_overlay_token"):
+                        if not srv.overlay_bridge._check_overlay_token(data):
+                            self._send_json({"ok": False, "error": "invalid overlay token"}, status=403)
+                            return
+                    want_enabled = data.get("enabled") if "enabled" in data else data.get("install")
+                    if not isinstance(want_enabled, bool):
+                        self._send_json({"ok": False, "error": "expected boolean enabled"}, status=400)
+                        return
+                    try:
+                        import tempfile
+                        from idlecrews import sync_titles as _st
+                        from idlecrews.paths import get_config_dir, get_repo_root
+
+                        ag_dirs = getattr(srv.engine.live_adapter, "brain_dirs", None) or [srv.engine.live_adapter.brain_dir]
+                        ag_installed = any(d.exists() or d.parent.exists() for d in ag_dirs)
+                        hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
+                        with _HOOK_LOCK:
+                            cfg_path = get_config_dir(get_repo_root()) / "overlay.json"
+                            cfg_obj: Dict[str, Any] = {}
+                            if cfg_path.is_file():
+                                raw_cfg_txt: Optional[str] = None
+                                for attempt in range(3):
+                                    try:
+                                        raw_cfg_txt = cfg_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
+                                        break
+                                    except PermissionError:
+                                        if attempt == 2:
+                                            raise
+                                        time.sleep(0.03)
+                                if raw_cfg_txt and raw_cfg_txt.strip():
+                                    try:
+                                        loaded_cfg = json.loads(raw_cfg_txt)
+                                        if isinstance(loaded_cfg, dict):
+                                            cfg_obj = loaded_cfg
+                                    except ValueError:
+                                        cfg_obj = {}
+                            prev_enabled = bool(cfg_obj.get("auto_launch_with_antigravity", False))
+                            ok_h = bool(_st.set_antigravity_hook(want_enabled))
+                            # On enable failure, preserve existing overlay.json untouched; on disable, always persist False
+                            should_write = ok_h or (not want_enabled)
+                            new_enabled = bool(want_enabled) if should_write else prev_enabled
+                            if should_write:
+                                cfg_obj["auto_launch_with_antigravity"] = new_enabled
+                                tmp_cfg: Optional[Path] = None
+                                try:
+                                    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                                    fd, tmp_s = tempfile.mkstemp(
+                                        dir=str(cfg_path.parent),
+                                        prefix=f".{cfg_path.name}.",
+                                        suffix=".tmp",
+                                    )
+                                    tmp_cfg = Path(tmp_s)
+                                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                                        fh.write(json.dumps(cfg_obj, indent=2, ensure_ascii=False) + "\n")
+                                        fh.flush()
+                                        try:
+                                            os.fsync(fh.fileno())
+                                        except OSError:
+                                            pass
+                                    for attempt in range(3):
+                                        try:
+                                            os.replace(tmp_cfg, cfg_path)
+                                            tmp_cfg = None
+                                            break
+                                        except PermissionError:
+                                            if attempt == 2:
+                                                raise
+                                            time.sleep(0.03)
+                                finally:
+                                    if tmp_cfg is not None:
+                                        try:
+                                            tmp_cfg.unlink(missing_ok=True)
+                                        except OSError:
+                                            pass
+                                if srv.overlay_bridge is not None and hasattr(srv.overlay_bridge, "auto_launch_with_antigravity"):
+                                    try:
+                                        srv.overlay_bridge.auto_launch_with_antigravity = new_enabled
+                                        if hasattr(srv.overlay_bridge, "_bump_rev"):
+                                            srv.overlay_bridge._bump_rev()
+                                    except Exception:
+                                        pass
+                            hook_installed = _is_antigravity_hook_installed(hooks_path)
+                        if should_write and srv.overlay_bridge is not None:
+                            srv._notify_tray()
+                        self._send_json(
+                            {
+                                "ok": bool(ok_h),
+                                "installed": hook_installed,
+                                "enabled": bool(new_enabled and hook_installed),
+                                "antigravity_installed": ag_installed,
+                                "message": ("Auto-Launch enabled" if want_enabled else "Auto-Launch disabled") if ok_h else "Could not update ~/.gemini/config/hooks.json",
+                            },
+                            status=200 if ok_h else 400,
+                        )
+                    except Exception:
+                        self._send_json({"ok": False, "error": "antigravity hook setup failed"}, status=500)
                     return
 
                 if path == "/api/overlay/shutdown":
