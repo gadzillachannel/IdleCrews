@@ -26,7 +26,7 @@ class Idlecrews < Formula
       if (buildpath/"packaging/macos/Info.plist").exist?
         rendered_plist = buildpath/"Info.rendered.plist"
         plist_body = (buildpath/"packaging/macos/Info.plist").read.gsub(
-          %r{(<key>CFBundle(?:ShortVersionString|Version)</key>\s*<string>)[^<]+(</string>)},
+          %r{(<key>CFBundle(?:ShortVersionString|Version)</key>\s*<string>)[^<]+(</string>)}
         ) { "#{$1}#{version}#{$2}" }
         rendered_plist.write(plist_body)
         swift_flags += [
