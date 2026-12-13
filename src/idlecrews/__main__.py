@@ -150,6 +150,23 @@ def _run_mac_overlay(
             last_err = exc
             if cand_port > 0 and _is_idlecrews_running_on(bind_host, cand_port):
                 existing_url = _format_browser_url(bind_host, cand_port)
+                if not respect_saved and initial_mode in ("demo", "live"):
+                    try:
+                        import json as _json
+                        req_m = urllib.request.Request(
+                            existing_url.rstrip("/") + "/api/mode",
+                            data=_json.dumps({"mode": initial_mode, "persist": False}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Origin": existing_url.rstrip("/"),
+                            },
+                            method="POST",
+                        )
+                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        with opener.open(req_m, timeout=1.5):
+                            pass
+                    except Exception:
+                        pass
                 _safe_print(f"IdleCrews is already running at {existing_url}")
                 return 0
             continue

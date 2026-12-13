@@ -24,11 +24,17 @@ class Idlecrews < Formula
         (buildpath/"packaging/macos/overlay_mac.swift").to_s,
       ]
       if (buildpath/"packaging/macos/Info.plist").exist?
+        rendered_plist = buildpath/"Info.rendered.plist"
+        plist_body = (buildpath/"packaging/macos/Info.plist").read.gsub(
+          %r{(<key>CFBundle(?:ShortVersionString|Version)</key>\s*<string>)[^<]+(</string>)},
+          "\\1#{version}\\2",
+        )
+        rendered_plist.write(plist_body)
         swift_flags += [
           "-Xlinker", "-sectcreate",
           "-Xlinker", "__TEXT",
           "-Xlinker", "__info_plist",
-          "-Xlinker", (buildpath/"packaging/macos/Info.plist").to_s,
+          "-Xlinker", rendered_plist.to_s,
         ]
       end
       system "swiftc", *swift_flags

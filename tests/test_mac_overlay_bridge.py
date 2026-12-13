@@ -226,6 +226,81 @@ class MacOverlayStaticBridgeTests(unittest.TestCase):
         for token in ("__VERSION__", "__SHA256__", "swiftc", "IDLECREWS_MAC_OVERLAY_BIN", "python@3.12"):
             self.assertIn(token, tmpl)
         self.assertNotIn("write_env_script", tmpl)
+        self.assertNotIn("\r", tmpl)
+
+    def test_swift_overlay_zero_tcc_and_info_plist_version_sync(self) -> None:
+        import plistlib
+        import re
+        import idlecrews
+
+        swift_path = ROOT / "packaging" / "macos" / "overlay_mac.swift"
+        plist_path = ROOT / "packaging" / "macos" / "Info.plist"
+        self.assertTrue(swift_path.is_file(), "packaging/macos/overlay_mac.swift missing")
+        self.assertTrue(plist_path.is_file(), "packaging/macos/Info.plist missing")
+
+        swift_src = swift_path.read_text(encoding="utf-8")
+        # Strip line comments before auditing forbidden macOS TCC APIs
+        code_only = "\n".join(line.split("//", 1)[0] for line in swift_src.splitlines())
+        for forbidden in (
+            "ScreenCaptureKit",
+            "CGWindowListCreateImage",
+            "CGRequestScreenCaptureAccess",
+            "AXUIElement",
+            "CGEventTap",
+            "addGlobalMonitorForEvents",
+        ):
+            self.assertNotIn(forbidden, code_only, f"Zero-TCC violation: forbidden API {forbidden!r} in overlay_mac.swift")
+
+        m_ver = re.search(r'kFallbackVersion\s*=\s*"([^"]+)"', swift_src)
+        self.assertIsNotNone(m_ver, "kFallbackVersion missing from overlay_mac.swift")
+        self.assertEqual(m_ver.group(1), idlecrews.__version__)
+
+        plist_data = plistlib.loads(plist_path.read_bytes())
+        self.assertTrue(plist_data.get("LSUIElement"))
+        self.assertTrue((plist_data.get("NSAppTransportSecurity") or {}).get("NSAllowsLocalNetworking"))
+        self.assertEqual(plist_data.get("CFBundleShortVersionString"), idlecrews.__version__)
+        self.assertEqual(plist_data.get("CFBundleVersion"), idlecrews.__version__)
+
+    def test_swift_overlay_compiles_and_validates_cli_on_macos(self) -> None:
+        import shutil
+        import idlecrews
+
+        if sys.platform != "darwin" or not shutil.which("swiftc"):
+            self.skipTest("macOS swiftc compile test")
+
+        with tempfile.TemporaryDirectory(prefix="ic_swift_build_") as td:
+            out_bin = Path(td) / "idlecrews-mac-overlay"
+            build = subprocess.run(
+                [
+                    "swiftc",
+                    "-O",
+                    "-warnings-as-errors",
+                    "-framework", "AppKit",
+                    "-framework", "WebKit",
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", str(ROOT / "packaging" / "macos" / "Info.plist"),
+                    "-o", str(out_bin),
+                    str(ROOT / "packaging" / "macos" / "overlay_mac.swift"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"swiftc failed:\n{build.stdout}\n{build.stderr}")
+
+            ver_run = subprocess.run([str(out_bin), "--version"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(ver_run.returncode, 0)
+            self.assertIn(idlecrews.__version__, ver_run.stdout)
+
+            bad_url = subprocess.run(
+                [str(out_bin), "--url", "https://example.com/", "--port", "47821"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertNotEqual(bad_url.returncode, 0, "Non-loopback --url must fail closed")
 
 
 if __name__ == "__main__":
