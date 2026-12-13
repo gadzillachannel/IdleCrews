@@ -474,6 +474,206 @@ class AntigravityAndAdaptersRegressionTests(unittest.TestCase):
                 finally:
                     srv.stop()
 
+    def test_post_api_event_never_stalls_behind_slow_adapter_tick(self) -> None:
+        """POST /api/event must succeed within real 0.25s hook timeout even while poller holds srv._lock AND cold psutil takes >1s."""
+        import threading
+
+        cc = _load_script_module("examples/claude_code_hook.py", "_test_cc_hook_lock")
+        cur = _load_script_module("examples/cursor_hook.py", "_test_cur_hook_lock")
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"IDLECREWS_DATA_DIR": td}):
+                srv = IdleCrewsServer(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="live")
+                poll_entered = threading.Event()
+                release_poll = threading.Event()
+                block_next = [False]
+
+                def _slow_poll(_now=None):
+                    if block_next[0]:
+                        block_next[0] = False
+                        poll_entered.set()
+                        release_poll.wait(timeout=2.0)
+                    return ([], [])
+
+                empty = mock.Mock()
+                empty.poll.return_value = ([], [])
+                srv.engine.live_adapter = mock.Mock()
+                srv.engine.live_adapter.poll.side_effect = _slow_poll
+                srv.engine.claude_code_adapter = empty
+                srv.engine.codex_cli_adapter = empty
+                srv.engine.lmstudio_chat_adapter = empty
+                srv.engine.local_ai_adapter = empty
+
+                # Simulate slow cold Windows psutil (~1.2s) — MUST NOT run synchronously on POST /api/event!
+                def _slow_psutil():
+                    time.sleep(1.2)
+                    return True
+
+                srv.engine.webhook_adapter._is_cursor_process_running = _slow_psutil  # type: ignore[method-assign]
+
+                srv.start_background()
+                try:
+                    assert srv._httpd is not None
+                    port = int(srv._httpd.server_address[1])
+                    # Trigger a slow background tick that holds srv._lock until released
+                    block_next[0] = True
+                    srv._poll_wake.set()
+                    self.assertTrue(poll_entered.wait(timeout=2.0), "Background poller did not enter slow tick")
+
+                    # While srv._lock is held AND source='cursor', real 0.25s hook POSTs MUST complete immediately!
+                    t0 = time.perf_counter()
+                    body1 = json.dumps({"id": "fast-hook-1", "source": "cursor", "name": "Cursor", "activity": "coding"}).encode("utf-8")
+                    body2 = json.dumps({"id": "fast-hook-2", "source": "claude_code", "name": "Claude", "activity": "reading"}).encode("utf-8")
+                    self.assertTrue(cc._fast_post_json("127.0.0.1", port, "/api/event", body1, timeout=0.25))
+                    self.assertTrue(cur._fast_post_json("127.0.0.1", port, "/api/event", body2, timeout=0.25))
+                    elapsed = time.perf_counter() - t0
+                    self.assertLess(elapsed, 0.45, f"POST /api/event stalled behind srv._lock or psutil ({elapsed:.2f}s)")
+                finally:
+                    release_poll.set()
+                    srv.stop()
+
+                crews, _ = srv.engine.webhook_adapter.poll(now=time.time())
+                ids = {c.id for c in crews}
+                self.assertIn("fast-hook-1", ids)
+                self.assertIn("fast-hook-2", ids)
+
+                # P1-4 TOCTOU regression: seed cursor-old FIRST, then set miss=1 so poll() genuinely approaches miss #2!
+                wh = WebhookAdapter(privacy=PrivacyFilter(Path(td) / "p2.json"))
+                wh.ingest_event({"id": "cursor-old", "source": "cursor", "zone": "working"})
+                wh._cursor_proc_seen = True
+                wh._cursor_proc_miss = 1
+                wh._last_cursor_proc_check = -10.0
+
+                def _race_psutil():
+                    # While poll() probes outside lock, Cursor relaunches and sends a fresh hook event!
+                    wh.ingest_event({"id": "cursor-relaunch", "source": "cursor", "zone": "working"})
+                    return False
+
+                wh._is_cursor_process_running = _race_psutil  # type: ignore[method-assign]
+                race_crews, _ = wh.poll()
+                self.assertIn("cursor-relaunch", {c.id for c in race_crews}, "Stale psutil miss #2 deleted fresh relaunched Cursor!")
+                self.assertEqual(wh._cursor_proc_miss, 0, "Fresh Cursor relaunch did not suppress miss strike!")
+
+                # P2-1: Demo -> Live wake-up via ingest_event preserves peer_to handoff pulse
+                from idlecrews.engine import WorldEngine
+
+                eng_wake = WorldEngine(initial_mode="demo")
+                eng_wake.ingest_event({"id": "wake-cap", "name": "Wake", "activity": "communicating", "peer_to": "ARCHIVE"})
+                self.assertEqual(eng_wake.mode, "live")
+                _, wake_pulses = eng_wake.webhook_adapter.poll(now=time.time())
+                self.assertTrue(any(p.from_id == "wake-cap" and p.to_id == "ARCHIVE" for p in wake_pulses))
+
+    def test_antigravity_large_brain_sqlite_discovery_captains_new_dirs_and_fallbacks(self) -> None:
+        """SQLite-indexed discovery on >128 brain folders finds Captains & '0001-01-01' running sessions, survives racy-clean ticks, retains warm cache on lock, and falls back on non-UTC/empty DB."""
+        import sqlite3
+        from datetime import datetime, timezone
+
+        with tempfile.TemporaryDirectory() as td:
+            app_root = Path(td) / "antigravity"
+            brain = app_root / "brain"
+            brain.mkdir(parents=True)
+            db_path = app_root / "conversation_summaries.db"
+            now = time.time()
+
+            def _make_uuid(n: int) -> str:
+                return f"11111111-1111-4111-8111-{n:012d}"
+
+            # Seed 161 UUID folders (>128 threshold): 2 recent Captains + 1 live '0001-01-01' running session + 150 subagents + 8 ancient
+            cap_ids = [_make_uuid(1), _make_uuid(2)]
+            running_zero_ts_id = _make_uuid(3)
+            sub_ids = [_make_uuid(100 + i) for i in range(150)]
+            old_ids = [_make_uuid(900 + i) for i in range(8)]
+
+            def _write_tx(cid: str, mtime: float) -> Path:
+                tx = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                tx.parent.mkdir(parents=True, exist_ok=True)
+                tx.write_text('{"type":"USER_INPUT","content":"<USER_REQUEST>hi</USER_REQUEST>"}\n', encoding="utf-8")
+                os.utime(tx, (mtime, mtime))
+                return tx
+
+            for cid in cap_ids:
+                _write_tx(cid, now - 600.0)
+            _write_tx(running_zero_ts_id, now - 1.0)
+            for cid in sub_ids:
+                _write_tx(cid, now - 30.0)
+            for cid in old_ids:
+                _write_tx(cid, now - 86400.0 * 7)
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                # Match real Antigravity schema: DATETIME NOT NULL (NUMERIC affinity!) + status + not_fully_idle
+                conn.execute(
+                    "CREATE TABLE conversation_summaries ("
+                    "conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, project_id TEXT, "
+                    "workspace_uris TEXT, parent_conversation_id TEXT, agent_name TEXT, "
+                    "last_modified_time DATETIME NOT NULL, status TEXT, not_fully_idle INTEGER)"
+                )
+                cap_iso = datetime.fromtimestamp(now - 600.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00")
+                sub_iso = datetime.fromtimestamp(now - 30.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00")
+                old_iso = datetime.fromtimestamp(now - 86400.0 * 7, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00")
+                for cid in cap_ids:
+                    conn.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)", (cid, "Cap", "", "", "", "", "", cap_iso, "CASCADE_RUN_STATUS_IDLE", 0))
+                # P0-1: Real live running session has zero timestamp '0001-01-01 00:00:00+00:00'
+                conn.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)", (running_zero_ts_id, "", "", "", "", "", "", "0001-01-01 00:00:00+00:00", "CASCADE_RUN_STATUS_RUNNING", 1))
+                for cid in sub_ids:
+                    conn.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)", (cid, "", "", "", "", "", "research", sub_iso, "CASCADE_RUN_STATUS_IDLE", 0))
+                for cid in old_ids:
+                    conn.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)", (cid, "Old", "", "", "", "", "", old_iso, "CASCADE_RUN_STATUS_IDLE", 0))
+                conn.commit()
+            finally:
+                conn.close()
+
+            pf = PrivacyFilter(Path(td) / "privacy.json")
+            ad = AntigravityAdapter(privacy=pf, brain_dirs=[brain], max_sessions=200)
+            found = {cid for cid, _, _, _ in ad._discover_recent(now, use_mono=False)}
+            self.assertIn(cap_ids[0], found, "Recent Captain #1 starved out of SQLite discovery by subagent burst!")
+            self.assertIn(cap_ids[1], found, "Recent Captain #2 starved out of SQLite discovery by subagent burst!")
+            self.assertIn(running_zero_ts_id, found, "P0-1: Running session with '0001-01-01' last_modified_time was dropped!")
+            self.assertNotIn(old_ids[0], found)
+
+            # P1-1: Same-tick brand-new UUID folder created WITHOUT fake os.utime(brain) MUST still be discovered via racy-clean guard!
+            new_cid = _make_uuid(7777)
+            _write_tx(new_cid, now - 1.0)
+            ad._last_discover_at = 0.0
+            found2 = {cid for cid, _, _, _ in ad._discover_recent(now + 1.0, use_mono=False)}
+            self.assertIn(new_cid, found2, "P1-1: Same-tick pre-DB new UUID folder missed by _discover_recent!")
+
+            # P1-2: Transient OperationalError MUST fail-open to warm _db_recent_cache (NOT return None / trigger full scan!)
+            ad._db_recent_sig.clear()
+            with mock.patch("idlecrews.adapters.antigravity.sqlite3.connect", side_effect=sqlite3.OperationalError("database is locked")) as mock_conn:
+                warm_cids = ad._query_recent_db_cids(app_root, now - 1800.0, now - 360.0)
+                mock_conn.assert_called()
+                self.assertIsNotNone(warm_cids, "P1-2: Transient SQLite lock discarded warm cache!")
+                self.assertIn(cap_ids[0], warm_cids)  # type: ignore[arg-type]
+
+            # P1-3: Non-UTC timezone offset (e.g. -08:00) MUST reject SQLite fast path & fall back cleanly to full dir scan!
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("UPDATE conversation_summaries SET last_modified_time = '2026-12-13 04:30:00-08:00'")
+                conn.commit()
+            finally:
+                conn.close()
+            ad._db_recent_sig.clear()
+            ad._db_recent_cache.clear()
+            self.assertIsNone(ad._query_recent_db_cids(app_root, now - 1800.0, now - 360.0))
+            ad._last_discover_at = 0.0
+            ad._recent_cache.clear()
+            found_non_utc = {cid for cid, _, _, _ in ad._discover_recent(now + 2.0, use_mono=False)}
+            self.assertIn(cap_ids[0], found_non_utc, "P1-3: Non-UTC DB did not fall back to full directory scan!")
+
+            # Empty DB (0 rows) MUST fall back cleanly to full directory scan!
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("DELETE FROM conversation_summaries")
+                conn.commit()
+            finally:
+                conn.close()
+            ad._db_recent_sig.clear()
+            ad._db_recent_cache.clear()
+            ad._last_discover_at = 0.0
+            ad._recent_cache.clear()
+            found3 = {cid for cid, _, _, _ in ad._discover_recent(now + 3.0, use_mono=False)}
+            self.assertIn(cap_ids[0], found3, "Empty DB did not fall back to full directory scan!")
+
 
 class BlankFinderAndPackagingRegressionTests(unittest.TestCase):
     def test_blank_tracker_prevents_cumulative_origin_drift_and_oversized_box(self) -> None:

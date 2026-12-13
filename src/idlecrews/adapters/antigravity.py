@@ -25,9 +25,9 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from idlecrews.adapters.base import AgentAdapter
 from idlecrews.paths import get_config_dir, get_logs_dir, is_debug_logging_enabled
@@ -297,6 +297,10 @@ class AntigravityAdapter(AgentAdapter):
         self._last_discover_mono: Optional[float] = None
         self._discover_interval: float = 5.0
         self._recent_cache: List[Tuple[str, Path]] = []
+        self._brain_dir_index: Dict[str, Tuple[int, int, Set[str]]] = {}
+        self._pending_new_dirs: Dict[str, float] = {}
+        self._db_recent_sig: Dict[str, Tuple[int, int, int, int]] = {}
+        self._db_recent_cache: Dict[str, Set[str]] = {}
         self._titles_cache_path: Path = get_config_dir() / "session_titles_cache.json"
         self._projects_cache_path: Path = get_config_dir() / "session_projects_cache.json"
         self._projects_config_dir: Path = (
@@ -812,12 +816,162 @@ class AntigravityAdapter(AgentAdapter):
                     continue
         return best[1] if best is not None else None
 
+    def _query_recent_db_cids(self, app_root: Path, cutoff: float, sub_cutoff: float) -> Optional[Set[str]]:
+        """Indexed read-only query against <app_root>/conversation_summaries.db for recent & live-running UUIDs (~1-2ms on 10k+ rows).
+
+        Returns None when the DB is missing, empty, unreadable on cold start, or lacks a UTC ISO `last_modified_time`
+        column, signaling `_discover_recent` to fall back cleanly to a full directory scan.
+        """
+        db_path = app_root / "conversation_summaries.db"
+        root_key = str(app_root)
+        try:
+            db_st = db_path.stat()
+        except OSError:
+            self._db_recent_sig.pop(root_key, None)
+            self._db_recent_cache.pop(root_key, None)
+            return None
+
+        wal_path = app_root / "conversation_summaries.db-wal"
+        try:
+            wal_path.stat()
+            wal_exists = True
+        except OSError:
+            wal_exists = False
+
+        # Only serve a cached DB result when no WAL exists and DB mtime is outside the 2s racy-clean FS window.
+        # When WAL exists (live SQLite writes on NTFS/POSIX), run the ~1.3ms indexed query directly on each 5s discovery.
+        sig = (db_st.st_mtime_ns, db_st.st_size, int(cutoff // 60), int(sub_cutoff // 30))
+        if (
+            not wal_exists
+            and abs(time.time_ns() - db_st.st_mtime_ns) >= 2_000_000_000
+            and self._db_recent_sig.get(root_key) == sig
+            and root_key in self._db_recent_cache
+        ):
+            return self._db_recent_cache[root_key]
+
+        base_uri = db_path.resolve().as_uri()
+
+        def _query_uri(uri: str) -> Optional[Set[str]]:
+            conn = sqlite3.connect(uri, uri=True, timeout=0.15)
+            try:
+                cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+                if "conversation_id" not in cols or "last_modified_time" not in cols:
+                    return None
+                sample = conn.execute(
+                    "SELECT MAX(last_modified_time) FROM conversation_summaries "
+                    "WHERE last_modified_time IS NOT NULL AND last_modified_time != ''"
+                ).fetchone()
+                if sample is None or sample[0] is None:
+                    return None
+                s0 = sample[0]
+                if (
+                    not isinstance(s0, str)
+                    or len(s0) < 20
+                    or s0[4] != "-"
+                    or s0[7] != "-"
+                    or s0[10] not in (" ", "T")
+                    or not (s0.endswith("+00:00") or s0.endswith("Z"))
+                ):
+                    return None
+
+                sep_ch = s0[10]
+                fmt = f"%Y-%m-%d{sep_ch}%H:%M:%S"
+                cap_iso = datetime.fromtimestamp(max(0.0, cutoff - 600.0), tz=timezone.utc).strftime(fmt)
+                sub_iso = datetime.fromtimestamp(max(0.0, sub_cutoff - 120.0), tz=timezone.utc).strftime(fmt)
+
+                has_parent = "parent_conversation_id" in cols and "agent_name" in cols
+                cids: Set[str] = set()
+                if has_parent:
+                    # Query 1: Recent Captains (guaranteed never starved by 1,000+ run_workflow subagents!)
+                    for (cid_val,) in conn.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time >= ? "
+                        "AND COALESCE(parent_conversation_id, '') = '' "
+                        "AND COALESCE(agent_name, '') = '' "
+                        "ORDER BY last_modified_time DESC LIMIT 120",
+                        (cap_iso,),
+                    ).fetchall():
+                        s_cid = str(cid_val or "")
+                        if UUID_RE.match(s_cid):
+                            cids.add(s_cid)
+                    # Query 2: Very recent subagents / any active conversation
+                    for (cid_val,) in conn.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time >= ? "
+                        "ORDER BY last_modified_time DESC LIMIT 250",
+                        (sub_iso,),
+                    ).fetchall():
+                        s_cid = str(cid_val or "")
+                        if UUID_RE.match(s_cid):
+                            cids.add(s_cid)
+                else:
+                    for (cid_val,) in conn.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time >= ? "
+                        "ORDER BY last_modified_time DESC LIMIT 300",
+                        (cap_iso,),
+                    ).fetchall():
+                        s_cid = str(cid_val or "")
+                        if UUID_RE.match(s_cid):
+                            cids.add(s_cid)
+
+                # Query 3: Active running sessions whose last_modified_time is still the zero-timestamp '0001-01-01...'
+                # NOTE: Must compare against '0002-01-01' (NOT '0002') so SQLite DATETIME/NUMERIC affinity keeps TEXT comparison!
+                if "not_fully_idle" in cols and "status" in cols:
+                    q3 = (
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time < '0002-01-01' "
+                        "AND (not_fully_idle != 0 OR COALESCE(status, '') != 'CASCADE_RUN_STATUS_IDLE') "
+                        "LIMIT 64"
+                    )
+                else:
+                    q3 = (
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time < '0002-01-01' LIMIT 64"
+                    )
+                for (cid_val,) in conn.execute(q3).fetchall():
+                    s_cid = str(cid_val or "")
+                    if UUID_RE.match(s_cid):
+                        cids.add(s_cid)
+                return cids
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        try:
+            try:
+                res = _query_uri(f"{base_uri}?mode=ro")
+            except sqlite3.OperationalError:
+                if not wal_exists:
+                    res = _query_uri(f"{base_uri}?mode=ro&immutable=1")
+                else:
+                    raise
+        except sqlite3.OperationalError:
+            # Fail-open to warm cache on transient WAL/checkpoint lock instead of triggering a 1.6s full-scan storm!
+            if root_key in self._db_recent_cache:
+                return self._db_recent_cache[root_key]
+            return None
+        except Exception:
+            return None
+
+        if res is not None:
+            self._db_recent_sig[root_key] = sig
+            self._db_recent_cache[root_key] = res
+        else:
+            self._db_recent_sig.pop(root_key, None)
+            self._db_recent_cache.pop(root_key, None)
+        return res
+
     def _discover_recent(self, now: float, use_mono: bool = True) -> List[Tuple[str, Path, float, int]]:
         existing_dirs = [d for d in self.brain_dirs if d.exists()]
         if not existing_dirs:
+            self._brain_dir_index.clear()
             return []
 
         mono = time.monotonic()
+        clock_now = mono if use_mono else now
         cache_fresh = (
             (self._last_discover_mono is not None and (mono - self._last_discover_mono) < self._discover_interval)
             if use_mono
@@ -833,43 +987,103 @@ class AntigravityAdapter(AgentAdapter):
                     continue
             return fast
 
+        # Prune expired brand-new folder grace entries (>120s since creation) & removed brain_dirs
+        if self._pending_new_dirs:
+            self._pending_new_dirs = {
+                k: ts for k, ts in self._pending_new_dirs.items() if 0.0 <= (clock_now - ts) <= 120.0
+            }
+        live_bdir_keys = {str(d) for d in existing_dirs}
+        for stale_k in list(self._brain_dir_index.keys()):
+            if stale_k not in live_bdir_keys:
+                self._brain_dir_index.pop(stale_k, None)
+
         found_by_id: Dict[str, Tuple[str, Path, float, float, int, bool]] = {}
         cutoff = now - self.lookback_seconds
+        sub_cutoff = now - max(self.subagent_retire_seconds + 180.0, 360.0)
+        sep = os.sep
+        rel_primary = f"{sep}.system_generated{sep}logs{sep}transcript.jsonl"
+        rel_fallback = f"{sep}transcript.jsonl"
+        hot_ids: Optional[Set[str]] = None
+
         for bdir in existing_dirs:
             try:
-                with os.scandir(bdir) as entries:
-                    for entry in entries:
-                        if not entry.is_dir():
-                            continue
-                        cid = entry.name
-                        if not UUID_RE.match(cid):
-                            continue
-                        epath = Path(entry.path)
-                        tpath = epath / ".system_generated" / "logs" / "transcript.jsonl"
+                bdir_str = str(bdir)
+                bdir_mtime_ns = os.stat(bdir_str).st_mtime_ns
+                cached_idx = self._brain_dir_index.get(bdir_str)
+                # Git-style racy-clean guard: always rescan small dirs (<=128, <0.2ms), mtime changes,
+                # or when prior scan fell within 2s of bdir_mtime_ns (same coarse NTFS/ext4/HFS+ tick).
+                need_dir_scan = (
+                    cached_idx is None
+                    or len(cached_idx[2]) <= 128
+                    or cached_idx[0] != bdir_mtime_ns
+                    or abs(cached_idx[1] - cached_idx[0]) < 2_000_000_000
+                )
+                if need_dir_scan:
+                    scan_wall_ns = time.time_ns()
+                    cur_names: Set[str] = set()
+                    with os.scandir(bdir_str) as entries:
+                        for entry in entries:
+                            if entry.is_dir() and UUID_RE.match(entry.name):
+                                cur_names.add(entry.name)
+                    if cached_idx is not None:
+                        new_names = cur_names - cached_idx[2]
+                        if new_names:
+                            for ncid in new_names:
+                                self._pending_new_dirs[ncid] = clock_now
+                            if hot_ids is not None:
+                                hot_ids.update(new_names)
+                            if len(self._pending_new_dirs) > 256:
+                                oldest_p = sorted(self._pending_new_dirs.items(), key=lambda kv: kv[1])[
+                                    : len(self._pending_new_dirs) - 256
+                                ]
+                                for pk, _ in oldest_p:
+                                    self._pending_new_dirs.pop(pk, None)
+                    self._brain_dir_index[bdir_str] = (bdir_mtime_ns, scan_wall_ns, cur_names)
+                else:
+                    cur_names = cached_idx[2]
+
+                # For large brain directories (>128 folders), use SQLite index + new-folder diff (~2ms vs ~1,600ms!)
+                # Do NOT intersect with cur_names so a coarse-tick stale dir listing can NEVER mask a valid DB/hot UUID.
+                cand_cids: Set[str] = cur_names
+                if len(cur_names) > 128:
+                    db_cids = self._query_recent_db_cids(bdir.parent, cutoff, sub_cutoff)
+                    if db_cids is not None:
+                        if hot_ids is None:
+                            hot_ids = (
+                                {c0 for c0, _ in self._recent_cache}
+                                | set(self._tracks.keys())
+                                | set(self._child_meta.keys())
+                                | set(self._pending_new_dirs.keys())
+                            )
+                        cand_cids = db_cids | hot_ids
+
+                for cid in cand_cids:
+                    base_dir = f"{bdir_str}{sep}{cid}"
+                    tpath_str = base_dir + rel_primary
+                    try:
+                        st = os.stat(tpath_str)
+                    except OSError:
+                        # Fallback for CLI / IDE layouts that place transcript.jsonl directly inside session dir
+                        tpath_str = base_dir + rel_fallback
                         try:
-                            st = tpath.stat()
+                            st = os.stat(tpath_str)
                         except OSError:
-                            # Fallback for CLI / IDE layouts that place transcript.jsonl directly inside session dir
-                            tpath = epath / "transcript.jsonl"
-                            try:
-                                st = tpath.stat()
-                            except OSError:
-                                continue
-                        tr = self._tracks.get(cid)
-                        is_live_active = tr is not None and (
-                            tr.zone in ("working", "briefing")
-                            or bool(tr.active_subagents)
-                            or bool(tr.active_bg_tasks)
-                            or tr.consulting_peer_id is not None
-                            or tr.answering_peer_id is not None
-                        )
-                        keep_track = is_live_active or (tr is not None and tr.updated_at >= cutoff)
-                        clamped_mt = min(st.st_mtime, now)
-                        if clamped_mt >= cutoff or keep_track:
-                            eff_mtime = max(clamped_mt, tr.updated_at if tr else 0.0)
-                            prev = found_by_id.get(cid)
-                            if prev is None or eff_mtime > prev[3]:
-                                found_by_id[cid] = (cid, tpath, st.st_mtime, eff_mtime, st.st_size, is_live_active)
+                            continue
+                    tr = self._tracks.get(cid)
+                    is_live_active = tr is not None and (
+                        tr.zone in ("working", "briefing")
+                        or bool(tr.active_subagents)
+                        or bool(tr.active_bg_tasks)
+                        or tr.consulting_peer_id is not None
+                        or tr.answering_peer_id is not None
+                    )
+                    keep_track = is_live_active or (tr is not None and tr.updated_at >= cutoff)
+                    clamped_mt = min(st.st_mtime, now)
+                    if clamped_mt >= cutoff or keep_track:
+                        eff_mtime = max(clamped_mt, tr.updated_at if tr else 0.0)
+                        prev = found_by_id.get(cid)
+                        if prev is None or eff_mtime > prev[3]:
+                            found_by_id[cid] = (cid, Path(tpath_str), st.st_mtime, eff_mtime, st.st_size, is_live_active)
             except OSError:
                 continue
 
@@ -878,7 +1092,7 @@ class AntigravityAdapter(AgentAdapter):
         top = [(cid, tpath, raw_mt, sz) for cid, tpath, raw_mt, _eff_mt, sz, _ in found[: self.max_sessions]]
         self._recent_cache = [(cid, tpath) for cid, tpath, _, _ in top]
         self._last_discover_at = now
-        self._last_discover_mono = mono
+        self._last_discover_mono = time.monotonic()
         return top
 
     def _vote_project_from_text(self, track: _SessionTrack, text: str) -> None:
@@ -1460,10 +1674,10 @@ class AntigravityAdapter(AgentAdapter):
                         )
                         self._child_meta[child_id] = (track.session_id, role_label, type_name, now if is_live_ev else ev_ts)
                         track.active_subagents[child_id] = now if is_live_ev else ev_ts
-                        # Force immediate next-tick discovery so newly spawned subagents appear within ~0.5s!
-                        self._last_discover_at = 0.0
-                        self._last_discover_mono = None
                         if is_live_ev:
+                            # Force immediate next-tick discovery only on LIVE spawns (never trigger a redundant full rescan on cold-start replay!)
+                            self._last_discover_at = 0.0
+                            self._last_discover_mono = None
                             pulses_out.append(
                                 CommPulse(
                                     id=self._next_pulse_id(),

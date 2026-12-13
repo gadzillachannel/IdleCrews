@@ -211,28 +211,38 @@ class WorldEngine:
             self._save_style()
         return self.get_language()
 
+    @staticmethod
+    def should_wake_live_for_event(res: dict, data: dict) -> bool:
+        """True when a webhook event should auto-switch Studio from Demo Mode back to Live Mode."""
+        return bool(
+            res.get("ok") is True
+            and not res.get("removed")
+            and "retired_children" not in res
+            and data.get("keep_mode") is not True
+        )
+
     def ingest_event(self, data: dict) -> dict:
         res = self.webhook_adapter.ingest_event(data)
         # Never silently swallow real webhook events when user left Studio in Demo Mode
         # (but do NOT wake Demo Mode on remove or retire_children_of cleanup calls!)
-        if (
-            res.get("ok") is True
-            and not res.get("removed")
-            and "retired_children" not in res
-            and self.mode == "demo"
-            and data.get("keep_mode") is not True
-        ):
-            self.set_mode("live", persist=False)
+        if self.mode == "demo" and self.should_wake_live_for_event(res, data):
+            self.set_mode("live", persist=False, clear_webhook_pulses=False)
             res["switched_to_live"] = True
         return res
 
-    def set_mode(self, mode: Literal["live", "demo"], persist: bool = False) -> None:
+    def set_mode(
+        self,
+        mode: Literal["live", "demo"],
+        persist: bool = False,
+        clear_webhook_pulses: bool = True,
+    ) -> None:
         if mode in ("live", "demo"):
             changed = mode != self.mode
             self.mode = mode
             if changed:
                 self._pulses.clear()
-                self.webhook_adapter.clear_pulses()
+                if clear_webhook_pulses:
+                    self.webhook_adapter.clear_pulses()
                 if mode == "demo" and hasattr(self.demo_adapter, "reset"):
                     self.demo_adapter.reset()
             if persist and self.preferred_mode != mode:

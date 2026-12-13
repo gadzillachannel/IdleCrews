@@ -2045,6 +2045,8 @@ class WindowsOverlayApp:
                         raw_proj = eng.claude_code_adapter._tracks[real_sid].project
                     elif real_sid in eng.codex_cli_adapter._tracks:
                         raw_proj = eng.codex_cli_adapter._tracks[real_sid].project
+                    elif hasattr(eng.webhook_adapter, "get_raw_project"):
+                        raw_proj = eng.webhook_adapter.get_raw_project(real_sid)
                     elif real_sid in eng.webhook_adapter._entries:
                         raw_proj = eng.webhook_adapter._entries[real_sid].raw_project
                     if raw_proj:

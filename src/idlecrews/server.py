@@ -896,12 +896,18 @@ class IdleCrewsServer:
                     return
 
                 if path == "/api/event":
-                    with srv._lock:
-                        result = srv.engine.ingest_event(data)
+                    # Lock-free w.r.t. srv._lock in live mode so slow adapter/disk polls NEVER stall 0.25s IDE hooks!
+                    result = srv.engine.webhook_adapter.ingest_event(data)
+                    if result.get("ok") is True:
+                        if srv.engine.mode == "demo" and srv.engine.should_wake_live_for_event(result, data):
+                            with srv._lock:
+                                if srv.engine.mode == "demo":
+                                    srv.engine.set_mode("live", persist=False, clear_webhook_pulses=False)
+                                    result["switched_to_live"] = True
                         srv._invalidate_snapshot_cache()
-                    srv._poll_wake.set()
-                    if result.get("switched_to_live"):
-                        srv._notify_tray()
+                        srv._poll_wake.set()
+                        if result.get("switched_to_live"):
+                            srv._notify_tray()
                     self._send_json(result, status=200 if result.get("ok") else 400)
                     return
 
