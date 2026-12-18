@@ -26,7 +26,7 @@
   brew install gadzillachannel/tap/idlecrews
   idlecrews
   ```
-  ได้หน้าต่างลอยโปร่งใสแท้บน macOS + ไอคอน Menu Bar โดย **ไม่เด้งขอสิทธิ์ Screen Recording / Accessibility เลย** (ลากย้าย, ปรับขนาด S/M/L, Click-Through, Auto-Launch กับ Antigravity, เฉพาะแอป AI, โดดหนีเมาส์ 4 มุม, คลิกสลับแอป AI — ส่วนโหมดสแกนพิกเซลพื้นที่ว่าง Auto-Park มีเฉพาะบน Windows) *(หมายเหตุ: ก่อนออกรุ่น `v1.0.3+` หรือสำหรับเครื่อง Intel `x86_64` ที่ไม่มี bottle `python@3.12` สำเร็จรูป สามารถใช้ไฟล์ `IdleCrews-v*-source.zip` + `Start_Mac.command` ด้านล่างเพื่อเปิดโหมดเบราว์เซอร์/OBS ทันที; Homebrew 7.x อาจถามยืนยัน `brew trust` สำหรับ tap ภายนอก)*
+  ได้หน้าต่างลอยโปร่งใสแท้บน macOS + ไอคอน Menu Bar โดย **ไม่เด้งขอสิทธิ์ Screen Recording / Accessibility เลย** (ลากย้าย, ปรับขนาด S/M/L, Click-Through พร้อมการ์ดโฮเวอร์ 3D, Auto-Launch กับ Antigravity, เฉพาะแอป AI, โดดหนีเมาส์เด้งดึ๋งแบบ Bouncy-Ball, คลิกสลับแอป AI — ส่วนโหมดสแกนพิกเซลพื้นที่ว่าง Auto-Park มีเฉพาะบน Windows) *(หมายเหตุ: ก่อนออกรุ่น `v1.0.3+` หรือสำหรับเครื่อง Intel `x86_64` ที่ไม่มี bottle `python@3.12` สำเร็จรูป สามารถใช้ไฟล์ `IdleCrews-v*-source.zip` + `Start_Mac.command` ด้านล่างเพื่อเปิดโหมดเบราว์เซอร์/OBS ทันที; Homebrew 7.x อาจถามยืนยัน `brew trust` สำหรับ tap ภายนอก)*
 - **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.9 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)

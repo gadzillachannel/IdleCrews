@@ -42,7 +42,7 @@ brew install gadzillachannel/tap/idlecrews
 idlecrews
 ```
 - Compiles the single-file native Swift transparent overlay (`NSStatusItem` Menu Bar + `NSPanel` + `WKWebView`) locally with **0 macOS privacy prompts** (no Screen Recording, no Accessibility, zero Gatekeeper quarantine).
-- Includes drag/resize, size presets (`S`/`M`/`L`), Click-Through, **Auto-Launch with Antigravity**, **Only on AI Apps**, **4-Corner Dodge Mouse**, and click-to-focus AI app. *(Pixel-scanning Auto-Park / Jump to Blank Spot / Auto-Fit remain Windows-only to avoid recurring macOS Screen Recording prompts.)*
+- Includes drag/resize, size presets (`S`/`M`/`L`), Click-Through (with live 3D hover cards), **Auto-Launch with Antigravity**, **Only on AI Apps**, **Bouncy-Ball Dodge Mouse** (multi-hop physics + 3D squash/tilt FX), and click-to-focus AI app. *(Pixel-scanning Auto-Park / Jump to Blank Spot / Auto-Fit remain Windows-only to avoid recurring macOS Screen Recording prompts.)*
 - *Notes:* Homebrew 7.x may prompt to trust third-party taps (`brew trust`). On older Intel (`x86_64`) Macs without prebuilt Homebrew `python@3.12` bottles, you can use **Option C (`IdleCrews-v*-source.zip` + `Start_Mac.command`)** below for instant Browser/OBS mode without compiling Python from source.
 
 ### Option C — Cross-Platform Source ZIP (Windows / macOS / Linux · Requires Python 3.9+)

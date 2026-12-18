@@ -24,7 +24,14 @@ class Batch2OverlayHardeningTests(unittest.TestCase):
     def _make_app(self, td: str):
         from idlecrews.overlay_win import WindowsOverlayApp
 
-        with mock.patch.dict(os.environ, {"IDLECREWS_DATA_DIR": td}):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "IDLECREWS_DATA_DIR": td,
+                "ANTIGRAVITY_LS_ADDRESS": "",
+                "ANTIGRAVITY_CSRF_TOKEN": "",
+            },
+        ):
             app = WindowsOverlayApp(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="demo")
         return app
 

@@ -50,8 +50,8 @@ On macOS, the optional single-file Swift overlay (`packaging/macos/overlay_mac.s
 | AppKit / Foundation API | Purpose | What It NEVER Does |
 | --- | --- | --- |
 | `NSPanel` / `WKWebView` / `NSStatusItem` | Transparent borderless floating panel + Menu Bar icon (loopback URLs only; external links open in default browser) | Never captures pixels or injects into other windows |
-| `NSWorkspace.didActivateApplicationNotification` & `NSRunningApplication.activate` | Optional **Only on AI Apps** auto-hide/show (matches frontmost app bundle/name) & click-to-activate AI app | Never reads window titles, tabs, or document contents |
-| `NSEvent.mouseLocation` / `pressedMouseButtons` / `modifierFlags` + `NSScreen.visibleFrame` | Optional **4-Corner Dodge Mouse** bounce & multi-monitor screen clamping | Never registers global event taps or reads keyboard typing |
+| `NSWorkspace.didActivateApplicationNotification`, `NSRunningApplication.activate` & `NSWorkspace.openApplication` | Optional **Only on AI Apps** auto-hide/show (matches frontmost app bundle/name) & click-to-activate AI app | Never reads window titles, tabs, or document contents |
+| `NSEvent.mouseLocation` / `pressedMouseButtons` / `modifierFlags` + `NSScreen.visibleFrame` | Optional **Bouncy-Ball Dodge Mouse**, Click-Through 3D hover cards & multi-monitor screen clamping | Never registers global event taps or reads keyboard typing |
 
 ## Privacy Policy & Network Statement
 
