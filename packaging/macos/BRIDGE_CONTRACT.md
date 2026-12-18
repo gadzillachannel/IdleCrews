@@ -38,7 +38,7 @@ Register a `WKScriptMessageHandler` named **`idlecrewsOverlay`** on `WKUserConte
 | `"resize"` | `phase: "start" \| "move" \| "end"`, `dw`, `dh`, `done?`, `seq?` | Keep top-left corner anchored: `newW = clamp(w + dw, 320, 1280)`, `newH = clamp(h + dh, 240, 960)`, adjust `origin.y -= (newH - oldH)`. Save on `"end"`. |
 | `"set_click_through"` | `enabled: Bool` | Set `panel.ignoresMouseEvents = enabled` and update Menu Bar checkmark. |
 | `"set_only_on_ai_apps"` | `enabled: Bool` | Enable/disable 0-TCC **Only on AI Apps** auto-hide via `NSWorkspace.didActivateApplicationNotification` and persist to `overlay_mac.json`. |
-| `"set_dodge_cursor"` | `enabled: Bool` | Enable/disable 0-TCC **4-Corner Dodge Mouse** (`NSEvent.mouseLocation` + `NSScreen.visibleFrame`) and persist to `overlay_mac.json`. |
+| `"set_dodge_cursor"` | `enabled: Bool` | Enable/disable 0-TCC **Bouncy-Ball Dodge Mouse** (`NSEvent.mouseLocation` + `NSScreen.visibleFrame`, multi-hop parabola + `recentDodgeSpots` + `bounce` FX) and persist to `overlay_mac.json`. |
 | `"set_menu_open"` | `open: Bool` | Pause Dodge Mouse while Quick Menu, Telemetry Drawer, or Rename Crew modal is open (and re-evaluate `Only on AI Apps` when closed). |
 | `"focus_app"` | `source: String`, `tool?: String` | Activate matching running AI/dev app via `NSRunningApplication.activate(options: [])` with zero-TCC `NSWorkspace.shared.openApplication` fallback on macOS 14+ (app-level activation only). |
 | `"set_size_preset"` | `preset: "compact" \| "medium" \| "large"`, `width`, `height` | Resize panel to `(width, height)` keeping top-left anchored (clamped on screen) and persist `config/overlay_mac.json`. |
@@ -60,10 +60,12 @@ window.__idlecrewsMacSync && window.__idlecrewsMacSync({
   width: 660,
   height: 480
   // optional: close_menus: true (sent when hiding panel to keep DOM panels & Swift pause state aligned)
+  // optional: bounce: { kind: "launch"|"floor"|"ceil", vx, vy, amp } (triggers 3D stage squash/tilt FX)
+  // optional: pointer: { inside: true|false, x, y } (forwards Click-Through cursor to 3D hover cards)
 });
 ```
 
-This keeps the in-overlay Quick Menu toggles, size readout, and `body.click-through` hover suppression synchronized in real time.
+This keeps the in-overlay Quick Menu toggles, size readout, `body.click-through` hover suppression, bouncy-ball 3D squash/tilt FX, and Click-Through 3D hover cards synchronized in real time.
 
 ## 4. Persistence (`<data-dir>/config/overlay_mac.json`)
 

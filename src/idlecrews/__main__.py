@@ -97,6 +97,14 @@ def _share_data_roots() -> list[Path]:
     return roots
 
 
+_DARWIN_HELPER_FALLBACKS: tuple[Path, ...] = (
+    Path("/opt/homebrew/opt/idlecrews/libexec/idlecrews-mac-overlay"),
+    Path("/usr/local/opt/idlecrews/libexec/idlecrews-mac-overlay"),
+    Path("/opt/homebrew/bin/idlecrews-mac-overlay"),
+    Path("/usr/local/bin/idlecrews-mac-overlay"),
+)
+
+
 def _find_mac_overlay_helper(repo_root: Path, bundle_root: Path) -> Optional[Path]:
     """Locate the native macOS Swift overlay helper (`idlecrews-mac-overlay`) if installed."""
     def _is_runnable(path: Path) -> bool:
@@ -129,12 +137,7 @@ def _find_mac_overlay_helper(repo_root: Path, bundle_root: Path) -> Optional[Pat
         Path(sys.base_prefix) / "libexec" / "idlecrews-mac-overlay",
     ]
     if sys.platform == "darwin":
-        candidates.extend([
-            Path("/opt/homebrew/opt/idlecrews/libexec/idlecrews-mac-overlay"),
-            Path("/usr/local/opt/idlecrews/libexec/idlecrews-mac-overlay"),
-            Path("/opt/homebrew/bin/idlecrews-mac-overlay"),
-            Path("/usr/local/bin/idlecrews-mac-overlay"),
-        ])
+        candidates.extend(_DARWIN_HELPER_FALLBACKS)
     for cand in candidates:
         if _is_runnable(cand):
             return cand

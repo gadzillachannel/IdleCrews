@@ -2079,6 +2079,23 @@
       if (isMacOverlay) {
         window.__idlecrewsMacSync = (patch) => {
           if (!patch || typeof patch !== "object") return;
+          if (patch.bounce && typeof patch.bounce === "object" && stage && typeof stage.triggerBounce === "function") {
+            stage.triggerBounce(
+              patch.bounce.kind || "floor",
+              patch.bounce.vx || 0,
+              patch.bounce.vy || 0,
+              patch.bounce.amp ?? 1.0
+            );
+            if (Object.keys(patch).length === 1) return;
+          }
+          if (patch.pointer && typeof patch.pointer === "object" && stage && typeof stage.setExternalPointer === "function") {
+            stage.setExternalPointer(
+              Number.isFinite(patch.pointer.x) ? patch.pointer.x : -999,
+              Number.isFinite(patch.pointer.y) ? patch.pointer.y : -999,
+              Boolean(patch.pointer.inside)
+            );
+            if (Object.keys(patch).length === 1) return;
+          }
           if (patch.close_menus === true) {
             drawer.classList.remove("open");
             document.body.classList.remove("drawer-open");

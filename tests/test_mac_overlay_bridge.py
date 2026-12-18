@@ -69,13 +69,14 @@ class MacOverlayHelperDiscoveryTests(unittest.TestCase):
                 found_hb = cli_main._find_mac_overlay_helper(hb_dir, hb_dir)
                 self.assertEqual(found_hb, hb_bin)
 
-            # Missing binary cleanly returns None
+            # Missing binary cleanly returns None (isolate host /usr/local & /opt/homebrew installs too!)
             empty_dir = root / "empty"
             empty_dir.mkdir()
             with mock.patch.dict(os.environ, {"IDLECREWS_MAC_OVERLAY_BIN": str(empty_dir / "missing")}, clear=False), \
                  mock.patch.object(cli_main.shutil, "which", return_value=None), \
                  mock.patch.object(cli_main.sys, "prefix", str(empty_dir)), \
-                 mock.patch.object(cli_main.sys, "base_prefix", str(empty_dir)):
+                 mock.patch.object(cli_main.sys, "base_prefix", str(empty_dir)), \
+                 mock.patch.object(cli_main, "_DARWIN_HELPER_FALLBACKS", ()):
                 self.assertIsNone(cli_main._find_mac_overlay_helper(empty_dir, empty_dir))
 
 
@@ -415,6 +416,11 @@ class MacOverlayStaticBridgeTests(unittest.TestCase):
         # Regression guard: ensure macOS crew-click toasts use real i18n keys, never nonexistent keys
         self.assertNotIn('"toast.copied"', html)
         self.assertNotIn('"toast.focused"', html)
+        # Bouncy-ball FX & Click-Through 3D hover cards via __idlecrewsMacSync
+        self.assertIn("patch.bounce", html)
+        self.assertIn("patch.pointer", html)
+        self.assertIn("stage.triggerBounce", html)
+        self.assertIn("stage.setExternalPointer", html)
 
     def test_i18n_defines_mac_click_through_strings_in_all_5_languages(self) -> None:
         js = (ROOT / "ui" / "i18n.js").read_text(encoding="utf-8")
@@ -465,6 +471,11 @@ class MacOverlayStaticBridgeTests(unittest.TestCase):
             "dodgeCursor",
             "didActivateApplicationNotification",
             "NSEvent.mouseLocation",
+            "startBounceAnimation",
+            "emitBounceFX",
+            "pollClickThroughPointer",
+            "recentDodgeSpots",
+            "clearHoverState",
         ):
             self.assertIn(required_tok, code_only, f"Missing 0-TCC macOS feature token {required_tok!r} in overlay_mac.swift")
 

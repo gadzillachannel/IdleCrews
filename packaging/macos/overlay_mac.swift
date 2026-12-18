@@ -22,6 +22,34 @@ private let kDefaultHeight: CGFloat = 480
 private let kEdgeMargin: CGFloat = 24
 private let kMaxDeltaPerEvent: CGFloat = 4000
 
+private struct BounceHop {
+    let u0: Double
+    let u1: Double
+    let hRatio: CGFloat
+    let speed: Double
+}
+
+private struct BounceAnimationState {
+    let startTime: TimeInterval
+    let duration: TimeInterval
+    let sx: CGFloat
+    let sy: CGFloat
+    let tx: CGFloat
+    let ty: CGFloat
+    let minX: CGFloat
+    let maxX: CGFloat
+    let minY: CGFloat
+    let maxY: CGFloat
+    let hops: [BounceHop]
+    let xCum: [Double]
+    let bounceDir: CGFloat
+    let h1: CGFloat
+    let fxScale: CGFloat
+    var lastHopIdx: Int
+    var lastX: CGFloat
+    var lastY: CGFloat
+}
+
 private struct SizePreset {
     let key: String
     let label: String
@@ -281,6 +309,10 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     private var lastDodgeUptime: TimeInterval = 0
     private var dodgeDwellStart: TimeInterval = 0
     private var lastFallbackDodgeMouse: NSPoint?
+    private var recentDodgeSpots: [NSPoint] = []
+    private var bounceAnim: BounceAnimationState?
+    private var lastExternalPointerInside = false
+    private var lastExternalPointerPt = NSPoint(x: -999, y: -999)
     private var pageLoaded = false
     private var loadRetryCount = 0
     private var isShuttingDown = false
@@ -288,6 +320,8 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     private var parentExitSource: DispatchSourceProcess?
     private var parentPollTimer: Timer?
     private var dodgeTimer: Timer?
+    private var bounceAnimTimer: Timer?
+    private var clickThroughHoverTimer: Timer?
     private var sigIntSource: DispatchSourceSignal?
     private var sigTermSource: DispatchSourceSignal?
     private var smokeTimer: Timer?
@@ -327,6 +361,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         loadOverlayPage()
         applyAutoVisibility(initialLaunch: true)
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
 
         if let exitMs = config.smokeExitAfterMs {
@@ -561,6 +596,8 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
 
     @objc private func menuToggleVisibility() {
         if isOverlayVisible {
+            cancelBounceAnimation()
+            clearHoverState()
             panel.orderOut(nil)
             isOverlayVisible = false
             isUserHidden = true
@@ -572,6 +609,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             isUserHidden = false
         }
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
     }
 
@@ -596,6 +634,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     }
 
     @objc private func menuResetPosition() {
+        cancelBounceAnimation()
         let currentSize = panel.frame.size
         let frame = defaultFrame(width: currentSize.width, height: currentSize.height)
         panel.setFrame(frame, display: true)
@@ -604,8 +643,10 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             panel.orderFrontRegardless()
             isOverlayVisible = true
         }
+        recentDodgeSpots.removeAll()
         persistGeometry(frame)
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
         syncJSState()
     }
@@ -624,9 +665,78 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
 
     // MARK: - Hover, Click-Through, Geometry & JS Sync
 
+    private func clearHoverState() {
+        guard pageLoaded else { return }
+        webView.evaluateJavaScript(
+            "document.body && document.body.classList.remove('overlay-hovered');",
+            completionHandler: nil
+        )
+    }
+
+    private func sendExternalPointer(inside: Bool, x: CGFloat, y: CGFloat) {
+        guard pageLoaded else { return }
+        let insideJs = inside ? "true" : "false"
+        let xi = Int(round(x))
+        let yi = Int(round(y))
+        let js = "window.__idlecrewsMacSync && window.__idlecrewsMacSync({ pointer: { inside: \(insideJs), x: \(xi), y: \(yi) } });"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func emitBounceFX(kind: String, vx: CGFloat, vy: CGFloat, amp: CGFloat) {
+        guard pageLoaded else { return }
+        let safeVx = vx.isFinite ? Double(vx) : 0.0
+        let safeVy = vy.isFinite ? Double(vy) : 0.0
+        let safeAmp = amp.isFinite ? min(max(Double(amp), 0.15), 1.3) : 0.8
+        let vxStr = String(format: "%.1f", safeVx)
+        let vyStr = String(format: "%.1f", safeVy)
+        let ampStr = String(format: "%.3f", safeAmp)
+        let js = "window.__idlecrewsMacSync && window.__idlecrewsMacSync({ bounce: { kind: \"\(kind)\", vx: \(vxStr), vy: \(vyStr), amp: \(ampStr) } });"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func updateClickThroughHoverTimer() {
+        let shouldRun = isClickThrough && isOverlayVisible && !isShuttingDown
+        if shouldRun {
+            if clickThroughHoverTimer == nil {
+                let timer = Timer(timeInterval: 0.083, repeats: true) { [weak self] _ in
+                    self?.pollClickThroughPointer()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                clickThroughHoverTimer = timer
+            }
+        } else {
+            clickThroughHoverTimer?.invalidate()
+            clickThroughHoverTimer = nil
+            if lastExternalPointerInside {
+                lastExternalPointerInside = false
+                lastExternalPointerPt = NSPoint(x: -999, y: -999)
+                sendExternalPointer(inside: false, x: -999, y: -999)
+            }
+        }
+    }
+
+    private func pollClickThroughPointer() {
+        guard isClickThrough, isOverlayVisible, pageLoaded, bounceAnim == nil, !isShuttingDown else { return }
+        let pt = NSEvent.mouseLocation
+        let frame = panel.frame
+        if frame.contains(pt) {
+            let lx = round(pt.x - frame.minX)
+            let ly = round(frame.maxY - pt.y)
+            if !lastExternalPointerInside || abs(lx - lastExternalPointerPt.x) >= 1 || abs(ly - lastExternalPointerPt.y) >= 1 {
+                lastExternalPointerInside = true
+                lastExternalPointerPt = NSPoint(x: lx, y: ly)
+                sendExternalPointer(inside: true, x: lx, y: ly)
+            }
+        } else if lastExternalPointerInside {
+            lastExternalPointerInside = false
+            lastExternalPointerPt = NSPoint(x: -999, y: -999)
+            sendExternalPointer(inside: false, x: -999, y: -999)
+        }
+    }
+
     private func handleHoverChange(_ hovered: Bool) {
         guard pageLoaded else { return }
-        let shouldHover = hovered && !isClickThrough
+        let shouldHover = hovered && !isClickThrough && bounceAnim == nil
         let js = shouldHover
             ? "document.body && document.body.classList.add('overlay-hovered');"
             : "document.body && document.body.classList.remove('overlay-hovered');"
@@ -639,14 +749,10 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         if enabled {
             isQuickMenuOpen = false
             isDraggingOrResizing = false
-            if pageLoaded {
-                webView.evaluateJavaScript(
-                    "document.body && document.body.classList.remove('overlay-hovered');",
-                    completionHandler: nil
-                )
-            }
+            clearHoverState()
         }
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
         if syncToJS {
             syncJSState()
@@ -658,6 +764,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         persistGeometry(panel.frame)
         applyAutoVisibility(initialLaunch: false, allowWhileMenuOpen: true)
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
         if syncToJS {
             syncJSState()
@@ -670,6 +777,9 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         lastFallbackDodgeMouse = nil
         if enabled {
             lastDodgeUptime = ProcessInfo.processInfo.systemUptime
+        } else {
+            cancelBounceAnimation()
+            recentDodgeSpots.removeAll()
         }
         persistGeometry(panel.frame)
         updateDodgeTimer()
@@ -704,6 +814,8 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     ) {
         if isUserHidden {
             if isOverlayVisible {
+                cancelBounceAnimation()
+                clearHoverState()
                 let hadMenu = isQuickMenuOpen
                 panel.orderOut(nil)
                 isOverlayVisible = false
@@ -728,6 +840,8 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
                 isOverlayVisible = true
             }
         } else if isOverlayVisible {
+            cancelBounceAnimation()
+            clearHoverState()
             let hadMenu = isQuickMenuOpen
             panel.orderOut(nil)
             isOverlayVisible = false
@@ -746,27 +860,226 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             ?? NSWorkspace.shared.frontmostApplication
         applyAutoVisibility(initialLaunch: false, activeApp: activated)
         updateDodgeTimer()
+        updateClickThroughHoverTimer()
         updateMenuState()
+    }
+
+    private func cancelBounceAnimation() {
+        bounceAnimTimer?.invalidate()
+        bounceAnimTimer = nil
+        bounceAnim = nil
+    }
+
+    private func startBounceAnimation(to target: NSRect, vis: NSRect) {
+        cancelBounceAnimation()
+        clearHoverState()
+        if lastExternalPointerInside {
+            lastExternalPointerInside = false
+            lastExternalPointerPt = NSPoint(x: -999, y: -999)
+            sendExternalPointer(inside: false, x: -999, y: -999)
+        }
+
+        let startFrame = panel.frame
+        let sx = startFrame.origin.x
+        let sy = startFrame.origin.y
+        let tx = round(target.origin.x)
+        let ty = round(target.origin.y)
+        let dx = tx - sx
+        let dy = ty - sy
+        let dist = hypot(dx, dy)
+        if dist < 4.0 {
+            return
+        }
+
+        let dur = min(max(0.44 + Double(dist) / 2400.0, 0.46), 0.96)
+        let hops: [BounceHop]
+        if dist < 320.0 {
+            hops = [
+                BounceHop(u0: 0.000, u1: 0.560, hRatio: 1.00, speed: 1.000),
+                BounceHop(u0: 0.560, u1: 0.840, hRatio: 0.40, speed: 0.540),
+                BounceHop(u0: 0.840, u1: 1.000, hRatio: 0.14, speed: 0.280),
+            ]
+        } else {
+            hops = [
+                BounceHop(u0: 0.000, u1: 0.474, hRatio: 1.00, speed: 1.000),
+                BounceHop(u0: 0.474, u1: 0.749, hRatio: 0.42, speed: 0.560),
+                BounceHop(u0: 0.749, u1: 0.908, hRatio: 0.17, speed: 0.314),
+                BounceHop(u0: 0.908, u1: 1.000, hRatio: 0.06, speed: 0.175),
+            ]
+        }
+
+        let totalXInt = hops.reduce(0.0) { $0 + ($1.u1 - $1.u0) * $1.speed }
+        var xCum: [Double] = [0.0]
+        for hop in hops {
+            let prev = xCum.last ?? 0.0
+            xCum.append(prev + ((hop.u1 - hop.u0) * hop.speed) / max(1e-6, totalXInt))
+        }
+
+        // AppKit coordinates are bottom-up: maxY is the top rail, minY is the bottom rail.
+        let minX = vis.minX
+        let maxX = max(vis.minX, vis.maxX - startFrame.width)
+        let minY = vis.minY
+        let maxY = max(vis.minY, vis.maxY - startFrame.height)
+        let vertSpan = max(0.0, maxY - minY)
+        let headroomUp = max(0.0, maxY - max(sy, ty))
+        let headroomDn = max(0.0, min(sy, ty) - minY)
+
+        // Prefer natural upward bounce arc (+Y in AppKit); rebound downward (-Y) off top rail when near top!
+        let bounceDir: CGFloat
+        let dirHeadroom: CGFloat
+        if headroomUp >= 95.0 || (headroomUp >= headroomDn && headroomUp >= 24.0) {
+            bounceDir = 1.0
+            dirHeadroom = headroomUp
+        } else {
+            bounceDir = -1.0
+            dirHeadroom = headroomDn
+        }
+
+        let h1Want = min(max(dist * 0.23, 48.0), 260.0)
+        let h1: CGFloat = vertSpan < 40.0
+            ? min(h1Want, dirHeadroom * 0.85, vertSpan * 0.42)
+            : min(h1Want, dirHeadroom * 0.88)
+        let fxScale: CGFloat = h1 >= 12.0 ? min(1.0, h1 / 80.0) : 0.0
+
+        let now = ProcessInfo.processInfo.systemUptime
+        lastDodgeUptime = now
+        if fxScale > 0.0 {
+            emitBounceFX(kind: "launch", vx: dx / CGFloat(dur), vy: -bounceDir * 420.0, amp: max(0.35, fxScale))
+        }
+
+        bounceAnim = BounceAnimationState(
+            startTime: now,
+            duration: dur,
+            sx: sx,
+            sy: sy,
+            tx: tx,
+            ty: ty,
+            minX: minX,
+            maxX: maxX,
+            minY: minY,
+            maxY: maxY,
+            hops: hops,
+            xCum: xCum,
+            bounceDir: bounceDir,
+            h1: h1,
+            fxScale: fxScale,
+            lastHopIdx: 0,
+            lastX: sx,
+            lastY: sy
+        )
+
+        let timer = Timer(timeInterval: 0.0133, repeats: true) { [weak self] _ in
+            self?.stepBounceAnimation()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        bounceAnimTimer = timer
+    }
+
+    private func stepBounceAnimation() {
+        guard var anim = bounceAnim else {
+            cancelBounceAnimation()
+            return
+        }
+        if isShuttingDown || !dodgeCursor || !isOverlayVisible || isDraggingOrResizing || isQuickMenuOpen
+            || NSEvent.pressedMouseButtons != 0
+            || !NSEvent.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty {
+            lastDodgeUptime = ProcessInfo.processInfo.systemUptime
+            cancelBounceAnimation()
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let u = min(1.0, max(0.0, (now - anim.startTime) / anim.duration))
+        let nHops = anim.hops.count
+        var hopIdx = nHops - 1
+        for (idxH, hop) in anim.hops.enumerated() {
+            if u < hop.u1 || idxH == nHops - 1 {
+                hopIdx = idxH
+                break
+            }
+        }
+        let hop = anim.hops[hopIdx]
+        let s = min(1.0, max(0.0, (u - hop.u0) / max(1e-6, hop.u1 - hop.u0)))
+
+        var kissContact = false
+        if hopIdx > anim.lastHopIdx {
+            kissContact = true
+            if anim.fxScale > 0.0 {
+                let impKind = anim.bounceDir < 0.0 ? "ceil" : "floor"
+                let impAmps: [CGFloat] = [1.0, 0.65, 0.36]
+                let impAmp = impAmps[min(2, hopIdx - 1)] * anim.fxScale
+                emitBounceFX(
+                    kind: impKind,
+                    vx: ((anim.tx - anim.sx) / CGFloat(anim.duration)) * CGFloat(hop.speed),
+                    vy: 0.0,
+                    amp: max(0.22, impAmp)
+                )
+            }
+            anim.lastHopIdx = hopIdx
+        }
+
+        let xFrac: Double
+        if hopIdx == 0 && u < 0.055 {
+            let z = u / 0.055
+            let uEff = 0.055 * (z * z * (1.5 - 0.5 * z))
+            let sX = uEff / max(1e-6, hop.u1)
+            xFrac = anim.xCum[0] + (anim.xCum[1] - anim.xCum[0]) * sX
+        } else if kissContact {
+            xFrac = anim.xCum[hopIdx]
+        } else {
+            xFrac = anim.xCum[hopIdx] + (anim.xCum[hopIdx + 1] - anim.xCum[hopIdx]) * s
+        }
+        let xFinal = anim.sx + (anim.tx - anim.sx) * CGFloat(xFrac)
+
+        let yFinal: CGFloat
+        let sf = CGFloat(s)
+        if kissContact {
+            yFinal = anim.ty
+        } else if hopIdx == 0 {
+            let yBase = anim.sy + (anim.ty - anim.sy) * (1.0 - (1.0 - sf) * (1.0 - sf))
+            yFinal = yBase + anim.bounceDir * anim.h1 * 4.0 * sf * (1.0 - sf)
+        } else {
+            yFinal = anim.ty + anim.bounceDir * (anim.h1 * hop.hRatio) * 4.0 * sf * (1.0 - sf)
+        }
+
+        let nx: CGFloat = u >= 1.0 ? anim.tx : round(min(max(xFinal, anim.minX), anim.maxX))
+        let ny: CGFloat = u >= 1.0 ? anim.ty : round(min(max(yFinal, anim.minY), anim.maxY))
+        if nx != anim.lastX || ny != anim.lastY || u >= 1.0 {
+            panel.setFrameOrigin(NSPoint(x: nx, y: ny))
+            anim.lastX = nx
+            anim.lastY = ny
+        }
+
+        if u >= 1.0 {
+            panel.setFrameOrigin(NSPoint(x: anim.tx, y: anim.ty))
+            lastDodgeUptime = now
+            cancelBounceAnimation()
+            return
+        }
+        bounceAnim = anim
     }
 
     private func updateDodgeTimer() {
         let shouldRun = dodgeCursor && isOverlayVisible && !isShuttingDown
         if shouldRun {
             if dodgeTimer == nil {
-                dodgeTimer = Timer.scheduledTimer(withTimeInterval: 0.065, repeats: true) { [weak self] _ in
+                let timer = Timer(timeInterval: 0.065, repeats: true) { [weak self] _ in
                     self?.pollDodgeMouse()
                 }
+                RunLoop.main.add(timer, forMode: .common)
+                dodgeTimer = timer
             }
         } else {
             dodgeTimer?.invalidate()
             dodgeTimer = nil
             dodgeDwellStart = 0
             lastFallbackDodgeMouse = nil
+            cancelBounceAnimation()
         }
     }
 
     private func pollDodgeMouse() {
-        guard dodgeCursor, isOverlayVisible,
+        guard dodgeCursor, isOverlayVisible, bounceAnim == nil,
               !isDraggingOrResizing, !isQuickMenuOpen, !isShuttingDown else {
             dodgeDwellStart = 0
             return
@@ -782,7 +1095,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         let pt = NSEvent.mouseLocation
         let frame = panel.frame
         let now = ProcessInfo.processInfo.systemUptime
-        if now - lastDodgeUptime < 0.55 {
+        if now - lastDodgeUptime < 0.48 {
             dodgeDwellStart = 0
             return
         }
@@ -810,23 +1123,33 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         let w = frame.width
         let h = frame.height
         let m = kEdgeMargin
-        let corners: [NSPoint] = [
+        let midX = vis.minX + (vis.width - w) * 0.5
+        let candidateOrigins: [NSPoint] = [
             NSPoint(x: vis.minX + m, y: vis.maxY - h - m),
             NSPoint(x: vis.maxX - w - m, y: vis.maxY - h - m),
             NSPoint(x: vis.minX + m, y: vis.minY + m),
             NSPoint(x: vis.maxX - w - m, y: vis.minY + m),
+            NSPoint(x: midX, y: vis.maxY - h - m),
+            NSPoint(x: midX, y: vis.minY + m),
         ]
         var bestTarget: NSRect?
-        var bestScore: CGFloat = -1
-        for orig in corners {
-            let cx = min(max(orig.x, vis.minX), max(vis.minX, vis.maxX - w))
-            let cy = min(max(orig.y, vis.minY), max(vis.minY, vis.maxY - h))
+        var bestScore: CGFloat = -.greatestFiniteMagnitude
+        for orig in candidateOrigins {
+            let cx = round(min(max(orig.x, vis.minX), max(vis.minX, vis.maxX - w)))
+            let cy = round(min(max(orig.y, vis.minY), max(vis.minY, vis.maxY - h)))
             let cand = NSRect(x: cx, y: cy, width: w, height: h)
             let shiftDist = hypot(cand.midX - frame.midX, cand.midY - frame.midY)
             if shiftDist < 40 { continue }
             let cursorDist = hypot(cand.midX - pt.x, cand.midY - pt.y)
             let clearBonus: CGFloat = cand.contains(pt) ? 0 : 10000
-            let score = clearBonus + cursorDist
+            var recentPenalty: CGFloat = 0
+            for (idx, prevPt) in recentDodgeSpots.reversed().enumerated() {
+                if hypot(cand.origin.x - prevPt.x, cand.origin.y - prevPt.y) < 110 {
+                    let weights: [CGFloat] = [950, 600, 340, 180]
+                    recentPenalty -= weights[min(idx, weights.count - 1)]
+                }
+            }
+            let score = clearBonus + cursorDist + recentPenalty
             if score > bestScore {
                 bestScore = score
                 bestTarget = cand
@@ -849,13 +1172,13 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
         } else {
             lastFallbackDodgeMouse = nil
         }
-        lastDodgeUptime = now
-        dodgeDwellStart = 0
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.26
-            ctx.allowsImplicitAnimation = true
-            panel.animator().setFrame(target, display: true)
+
+        recentDodgeSpots.append(frame.origin)
+        if recentDodgeSpots.count > 4 {
+            recentDodgeSpots.removeFirst(recentDodgeSpots.count - 4)
         }
+        dodgeDwellStart = 0
+        startBounceAnimation(to: target, vis: vis)
     }
 
     private func focusMatchingApp(source: String, tool: String) {
@@ -908,6 +1231,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     }
 
     private func applySizePreset(width: CGFloat, height: CGFloat, syncToJS: Bool) {
+        cancelBounceAnimation()
         let clampedW = min(max(width, kMinWidth), kMaxWidth)
         let clampedH = min(max(height, kMinHeight), kMaxHeight)
         let oldFrame = panel.frame
@@ -1062,6 +1386,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     }
 
     @objc private func handleScreenParametersChanged() {
+        cancelBounceAnimation()
         let clamped = clampFrameToVisibleScreen(panel.frame, preferCurrentScreen: true)
         if clamped != panel.frame {
             panel.setFrame(clamped, display: true)
@@ -1101,6 +1426,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             let done = (body["done"] as? Bool) ?? (phase == "end")
 
             if phase == "start" {
+                cancelBounceAnimation()
                 isDraggingOrResizing = true
             }
             if (phase == "move" || phase == "end") && (dx != 0 || dy != 0) {
@@ -1129,6 +1455,7 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             let done = (body["done"] as? Bool) ?? (phase == "end")
 
             if phase == "start" {
+                cancelBounceAnimation()
                 isDraggingOrResizing = true
             }
             if (phase == "move" || phase == "end") && (dw != 0 || dh != 0) {
@@ -1172,10 +1499,12 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
             if let open = body["open"] as? Bool {
                 isQuickMenuOpen = open
                 if open {
+                    cancelBounceAnimation()
                     dodgeDwellStart = 0
                 } else if onlyOnAiApps {
                     applyAutoVisibility(initialLaunch: false)
                     updateDodgeTimer()
+                    updateClickThroughHoverTimer()
                     updateMenuState()
                 }
             }
@@ -1325,8 +1654,11 @@ private final class MacOverlayAppDelegate: NSObject, NSApplicationDelegate, WKSc
     private func cleanupResources() {
         smokeTimer?.invalidate()
         smokeTimer = nil
+        cancelBounceAnimation()
         dodgeTimer?.invalidate()
         dodgeTimer = nil
+        clickThroughHoverTimer?.invalidate()
+        clickThroughHoverTimer = nil
         parentPollTimer?.invalidate()
         parentPollTimer = nil
         parentExitSource?.cancel()
