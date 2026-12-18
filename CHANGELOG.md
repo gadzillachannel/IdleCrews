@@ -2,7 +2,7 @@
 
 All notable changes to **IdleCrews** are documented in this file.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-18
 
 ### Added
 - **Zero-TCC Native macOS Floating Overlay & Homebrew Formula (`packaging/macos/overlay_mac.swift`, `Info.plist`, `packaging/homebrew/idlecrews.rb.tmpl`, `__main__.py`, `server.py`, `ui/index.html`, `release.yml`):** Single-file native Swift `NSPanel` + `WKWebView` + `NSStatusItem` Menu Bar floating overlay requiring **zero macOS TCC privacy permissions** (no Screen Recording, no Accessibility, zero Gatekeeper quarantine via Homebrew Formula with `opt_libexec` upgrade safety). Supports manual drag/resize, size presets (`S`/`M`/`L`), Click-Through with live 3D hover cards, Bouncy-Ball multi-hop Dodge Mouse physics + 3D squash/tilt FX, Only on AI Apps auto-hide/show, Click-to-Activate AI app (`NSRunningApplication.activate` + macOS 14+ `NSWorkspace.openApplication` fallback), and **Auto-Launch with Antigravity** (`GET/POST /api/hooks/antigravity`).

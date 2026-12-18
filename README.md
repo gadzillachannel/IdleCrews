@@ -36,7 +36,6 @@ Zero-AI-token, ultra-lightweight **3D Mini-Crew Desktop Companion & Overlay** fo
    - *Windows SmartScreen note:* Because open-source community builds are unsigned until SignPath Foundation onboarding completes, Windows may show "Windows protected your PC" on first run — click **More info → Run anyway** (100% open-source GPL-3.0, built transparently on GitHub Actions with `SHA256SUMS.txt`).
 
 ### Option B — macOS Floating Overlay via Homebrew (Zero Privacy Permissions — Apple Silicon & Intel)
-*(Homebrew tap launches with the upcoming `v1.0.3+` release — until then, use **Option C** below or compile `packaging/macos/overlay_mac.swift` directly with `swiftc`.)*
 ```bash
 brew install gadzillachannel/tap/idlecrews
 idlecrews
@@ -60,7 +59,7 @@ idlecrews
 ### 🇹🇭 เริ่มใช้งานด่วน (ภาษาไทย)
 1. **อยากลองเล่นก่อนใน 2 วินาที (ไม่ต้องโหลด):** เปิด **[Live Web Demo](https://gadzillachannel.github.io/IdleCrews/)**
 2. **Windows (ง่ายสุด ไม่ต้องลง Python — ได้โหมด Overlay ลอยบนจอเต็มรูปแบบ):** โหลด **`IdleCrews-v*-windows-setup.exe`** จาก **[GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งได้เลย *(หากขึ้นจอฟ้า SmartScreen กด **More info → Run anyway**)*
-3. **macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew — เปิดให้ใช้ตั้งแต่รุ่น `v1.0.3+`):** รัน `brew install gadzillachannel/tap/idlecrews && idlecrews` *(หรือใช้ `IdleCrews-v*-source.zip` + `Start_Mac.command` สำหรับโหมดเบราว์เซอร์ & OBS ทันที)*
+3. **macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew):** รัน `brew install gadzillachannel/tap/idlecrews && idlecrews` *(หรือใช้ `IdleCrews-v*-source.zip` + `Start_Mac.command` สำหรับโหมดเบราว์เซอร์ & OBS บน Intel Mac ที่ไม่มี bottle สำเร็จรูป)*
 4. **Linux (โหมดเบราว์เซอร์ & OBS):** โหลด `IdleCrews-v*-source.zip` แตกไฟล์แล้วรัน **`./Start_Linux.sh`** *(กด `Ctrl+C` ใน Terminal เพื่อปิดเซิร์ฟเวอร์)*
 5. อ่านคู่มือภาษาไทยฉบับเต็ม (รวมวิธีต่อ Claude Code / Grok Build (Cursor เดิม) / ComfyUI / OBS): **[README.th.md](README.th.md)**
 

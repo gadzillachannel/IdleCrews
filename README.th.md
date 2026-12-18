@@ -21,12 +21,12 @@
 
 ### 1. เลือกวิธีติดตั้งที่สะดวกที่สุด
 - **วิธีที่ง่ายที่สุด (Windows 1 คลิก — ไม่ต้องลง Python):** ดาวน์โหลด **`IdleCrews-v*-windows-setup.exe`** (หรือ **`IdleCrews-v*-windows-portable.zip`**) จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** แล้วกดติดตั้งและเปิด **`IdleCrews.exe`** ได้เลย *(ติดตั้งแบบ Per-User ไม่ต้องใช้สิทธิ์ Admin และเพิ่ม `IdleCrews.exe` เข้า User PATH อัตโนมัติ — ใช้งานเชื่อม Grok Build/Cursor และ Auto-Launch กับ Antigravity ได้ครบโดยไม่ต้องลง Python; มีเพียงฮุกเสริมความไว `claude_code_hook.py` ที่ใช้ Python แต่ปกติ Claude Code ถูกตรวจจับอัตโนมัติโดยไม่ต้องลงฮุกอยู่แล้ว)*
-- **วิธีที่ง่ายที่สุดบน macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew — เปิดให้ใช้ตั้งแต่รุ่น `v1.0.3+`):**
+- **วิธีที่ง่ายที่สุดบน macOS (โหมด Overlay ลอยบนจอแบบ 0 สิทธิ์ผ่าน Homebrew):**
   ```bash
   brew install gadzillachannel/tap/idlecrews
   idlecrews
   ```
-  ได้หน้าต่างลอยโปร่งใสแท้บน macOS + ไอคอน Menu Bar โดย **ไม่เด้งขอสิทธิ์ Screen Recording / Accessibility เลย** (ลากย้าย, ปรับขนาด S/M/L, Click-Through พร้อมการ์ดโฮเวอร์ 3D, Auto-Launch กับ Antigravity, เฉพาะแอป AI, โดดหนีเมาส์เด้งดึ๋งแบบ Bouncy-Ball, คลิกสลับแอป AI — ส่วนโหมดสแกนพิกเซลพื้นที่ว่าง Auto-Park มีเฉพาะบน Windows) *(หมายเหตุ: ก่อนออกรุ่น `v1.0.3+` หรือสำหรับเครื่อง Intel `x86_64` ที่ไม่มี bottle `python@3.12` สำเร็จรูป สามารถใช้ไฟล์ `IdleCrews-v*-source.zip` + `Start_Mac.command` ด้านล่างเพื่อเปิดโหมดเบราว์เซอร์/OBS ทันที; Homebrew 7.x อาจถามยืนยัน `brew trust` สำหรับ tap ภายนอก)*
+  ได้หน้าต่างลอยโปร่งใสแท้บน macOS + ไอคอน Menu Bar โดย **ไม่เด้งขอสิทธิ์ Screen Recording / Accessibility เลย** (ลากย้าย, ปรับขนาด S/M/L, Click-Through พร้อมการ์ดโฮเวอร์ 3D, Auto-Launch กับ Antigravity, เฉพาะแอป AI, โดดหนีเมาส์เด้งดึ๋งแบบ Bouncy-Ball, คลิกสลับแอป AI — ส่วนโหมดสแกนพิกเซลพื้นที่ว่าง Auto-Park มีเฉพาะบน Windows) *(หมายเหตุ: Homebrew 7.x อาจถามยืนยัน `brew trust` สำหรับ tap ภายนอก; สำหรับเครื่อง Intel `x86_64` ที่ไม่มี bottle `python@3.12` สำเร็จรูป สามารถใช้ไฟล์ `IdleCrews-v*-source.zip` + `Start_Mac.command` ด้านล่างเพื่อเปิดโหมดเบราว์เซอร์/OBS ทันทีโดยไม่ต้องรอคอมไพล์ Python)*
 - **วิธีใช้ Source ZIP (ทุก OS — Windows / macOS / Linux):** ดาวน์โหลด `IdleCrews-v*-source.zip` จาก **[หน้า GitHub Releases](https://github.com/gadzillachannel/IdleCrews/releases/latest)** ต้องมี **Python 3.9 ขึ้นไป** ([python.org/downloads](https://www.python.org/downloads/) — บน Windows ติ๊ก `"Add python.exe to PATH"`)
 
 ### 2. แตกไฟล์และเปิดใช้งาน (สำหรับ Source ZIP)

@@ -2,7 +2,7 @@
 ; Installs to %LOCALAPPDATA%\Programs\IdleCrews (ZERO Administrator UAC prompt required!)
 
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.1.0"
 #endif
 
 #define AppName "IdleCrews"

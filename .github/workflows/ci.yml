@@ -187,7 +187,7 @@ jobs:
             exit 1
           fi
           rm -f "$OUT_BIN"
-          sed -e 's/__VERSION__/1.0.2/g' -e 's/__SHA256__/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/g' \
+          sed -e 's/__VERSION__/1.1.0/g' -e 's/__SHA256__/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/g' \
             packaging/homebrew/idlecrews.rb.tmpl > /tmp/idlecrews_ci_check.rb
           ruby -c /tmp/idlecrews_ci_check.rb
           rm -f /tmp/idlecrews_ci_check.rb

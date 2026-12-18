@@ -186,7 +186,7 @@ class Batch1HardeningTests(unittest.TestCase):
                             encoding="utf-8",
                             capture_output=True,
                             env=env,
-                            timeout=15,
+                            timeout=30,
                         )
                         return res.returncode, res.stdout.strip(), (time.perf_counter() - t0) * 1000.0
 

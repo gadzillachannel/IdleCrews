@@ -12,7 +12,7 @@ import Darwin
 import Foundation
 import WebKit
 
-private let kFallbackVersion = "1.0.2"
+private let kFallbackVersion = "1.1.0"
 private let kMinWidth: CGFloat = 320
 private let kMaxWidth: CGFloat = 1280
 private let kMinHeight: CGFloat = 240
