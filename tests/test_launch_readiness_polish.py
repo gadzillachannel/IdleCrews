@@ -274,6 +274,30 @@ class PackagingAndHygieneInvariantsTests(unittest.TestCase):
         self.assertIsNone(zip_mod.GENERIC_LEAK_RE.search("/Users/alice/IdleCrews"))
         self.assertIsNone(zip_mod.GENERIC_LEAK_RE.search("/home/linuxbrew/.linuxbrew/opt/idlecrews"))
 
+        # Guard Python 3.9 compatibility in build_release_notes.py (Path.write_text newline= is 3.10+ only)
+        rn_src = (ROOT / "scripts" / "build_release_notes.py").read_text(encoding="utf-8")
+        self.assertNotIn("write_text(", rn_src)
+
+        # Verify all 3 .bat launchers use working findstr /i /l /c:"\Microsoft\WindowsApps" (no trailing \" escape bug!)
+        expected_filter = r'findstr /i /l /c:"\Microsoft\WindowsApps"'
+        for bat_name in ("Start_Overlay.bat", "Start_Preview.bat", "Uninstall_Cleanup.bat"):
+            bat_txt = (ROOT / bat_name).read_text(encoding="utf-8")
+            self.assertIn(expected_filter, bat_txt, msg=f"{bat_name} missing working WindowsApps filter")
+            self.assertNotIn(r'\Microsoft\WindowsApps\"', bat_txt, msg=f"{bat_name} has broken escaped-quote findstr")
+
+        if sys.platform == "win32":
+            with tempfile.TemporaryDirectory(prefix="ic_bat_chk_") as td:
+                for path_str, exp_rc, desc in (
+                    (r"C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe", 0, "WindowsApps stub"),
+                    (r"C:\Users\Alice\AppData\Local\Programs\Python\Python311\python.exe", 1, "real Python"),
+                ):
+                    bat_f = Path(td) / "probe.bat"
+                    bat_f.write_bytes(
+                        f'@echo off\r\necho "{path_str}" | {expected_filter} >nul 2>&1\r\nexit /b %ERRORLEVEL%\r\n'.encode("ascii")
+                    )
+                    r = subprocess.run(["cmd", "/d", "/c", str(bat_f)], capture_output=True, timeout=10)
+                    self.assertEqual(r.returncode, exp_rc, msg=f"findstr filter mismatch on {desc}")
+
 
 if __name__ == "__main__":
     unittest.main()

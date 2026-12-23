@@ -99,7 +99,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8", newline="\n")
+        out_path.write_bytes(rendered.replace("\r\n", "\n").encode("utf-8"))
         print(f"[OK] Generated release notes for v{normalize_version(args.version)}: {out_path} ({len(rendered)} chars)")
     else:
         sys.stdout.buffer.write(rendered.encode("utf-8"))

@@ -47,7 +47,7 @@ if exist "!CD!\IdleCrews.exe" (
   if not defined PY_EXE (
     for /f "delims=" %%P in ('where python 2^>nul') do (
       if not defined PY_EXE (
-        echo "%%~fP" | findstr /i /c:"\Microsoft\WindowsApps\" >nul 2>&1
+        echo "%%~fP" | findstr /i /l /c:"\Microsoft\WindowsApps" >nul 2>&1
         if errorlevel 1 (
           "%%~fP" -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
           if not errorlevel 1 set "PY_EXE=%%~fP"
