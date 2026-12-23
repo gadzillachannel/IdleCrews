@@ -323,6 +323,107 @@ class Batch2OverlayHardeningTests(unittest.TestCase):
             self.assertFalse(app._menu_open, "Legitimate current-page pagehide failed to clear menu_open!")
             self.assertFalse(app._input_focus, "Legitimate current-page pagehide failed to clear input_focus!")
 
+    def test_auto_launch_reconciles_against_hooks_json_and_preserves_on_permission_error(self) -> None:
+        import json
+        from idlecrews import server as srv_mod
+        from idlecrews import sync_titles as st_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "appdata"
+            cfg_file = data_dir / "config" / "overlay.json"
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            fake_home = Path(td) / "home"
+            hooks_file = fake_home / ".gemini" / "config" / "hooks.json"
+            hooks_file.parent.mkdir(parents=True, exist_ok=True)
+
+            # 1) overlay.json=true + empty {} hooks.json -> MUST report False without clobbering overlay.json!
+            cfg_file.write_text(json.dumps({"auto_launch_with_antigravity": True, "keep_key": 7}), encoding="utf-8")
+            hooks_file.write_text("{}", encoding="utf-8")
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                app = self._make_app(str(data_dir))
+                self.assertFalse(app.auto_launch_with_antigravity)
+                self.assertFalse(app.get_overlay_state()["auto_launch_with_antigravity"])
+                on_disk = json.loads(cfg_file.read_text(encoding="utf-8"))
+                self.assertTrue(on_disk["auto_launch_with_antigravity"], "Boot reconciliation must not clobber overlay.json")
+                self.assertEqual(on_disk["keep_key"], 7)
+
+            # 2) overlay.json=true + enabled:false hook -> False
+            hooks_file.write_text(json.dumps({"idlecrews-title-sync": {"enabled": False}}), encoding="utf-8")
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                app_dis = self._make_app(str(data_dir))
+                self.assertFalse(app_dis.auto_launch_with_antigravity)
+                self.assertFalse(app_dis.get_overlay_state()["auto_launch_with_antigravity"])
+
+            # 3) overlay.json=true + enabled:true hook -> True; then external wipe -> get_overlay_state flips False + bumps rev + syncs tray
+            hooks_file.write_text(json.dumps({"idlecrews-title-sync": {"enabled": True}}), encoding="utf-8")
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                app_ok = self._make_app(str(data_dir))
+                self.assertTrue(app_ok.auto_launch_with_antigravity)
+                self.assertTrue(app_ok.get_overlay_state()["auto_launch_with_antigravity"])
+
+                # Externally wipe hooks.json while app is running
+                hooks_file.write_text("{}", encoding="utf-8")
+                rev_before = app_ok._state_rev
+                with mock.patch.object(app_ok, "sync_tray_menu") as m_tray:
+                    st_after = app_ok.get_overlay_state()
+                self.assertFalse(st_after["auto_launch_with_antigravity"])
+                self.assertFalse(app_ok.auto_launch_with_antigravity)
+                self.assertGreater(app_ok._state_rev, rev_before)
+                m_tray.assert_called_once()
+
+                # Tray toggle after external wipe (even before get_overlay_state ran) must reinstall (want=True), not uninstall!
+                app_ok.auto_launch_with_antigravity = True
+                with mock.patch.object(st_mod, "set_antigravity_hook", return_value=True) as m_set, \
+                     mock.patch.object(app_ok, "sync_tray_menu") as m_tray2:
+                    app_ok._toggle_auto_launch()
+                m_set.assert_called_once_with(True)
+                self.assertTrue(app_ok.auto_launch_with_antigravity)
+                m_tray2.assert_called_once()
+
+            # 4) Transient PermissionError reading hooks.json -> preserves True and never clobbers overlay.json
+            _orig_read_text = Path.read_text
+
+            def _locked_hooks_read(path_self: Path, *args, **kwargs):
+                if path_self.name == "hooks.json":
+                    raise PermissionError("locked")
+                return _orig_read_text(path_self, *args, **kwargs)
+
+            with mock.patch.object(Path, "home", return_value=fake_home), \
+                 mock.patch.object(Path, "read_text", autospec=True, side_effect=_locked_hooks_read), \
+                 mock.patch.object(srv_mod.time, "sleep"):
+                self.assertIsNone(srv_mod.probe_antigravity_hook_installed(hooks_file))
+                app_perm = self._make_app(str(data_dir))
+                self.assertTrue(app_perm.auto_launch_with_antigravity)
+                self.assertTrue(app_perm.get_overlay_state()["auto_launch_with_antigravity"])
+                self.assertTrue(json.loads(cfg_file.read_text(encoding="utf-8"))["auto_launch_with_antigravity"])
+
+            # 5) overlay.json=false + enabled:true hook -> stays False
+            cfg_file.write_text(json.dumps({"auto_launch_with_antigravity": False}), encoding="utf-8")
+            hooks_file.write_text(json.dumps({"idlecrews-title-sync": {"enabled": True}}), encoding="utf-8")
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                app_off = self._make_app(str(data_dir))
+                self.assertFalse(app_off.auto_launch_with_antigravity)
+                self.assertFalse(app_off.get_overlay_state()["auto_launch_with_antigravity"])
+
+            # 6) Direct probe boundary checks: missing, directory (Windows PermissionError!), corrupt, bad UTF-8, RecursionError, generic OSError
+            self.assertFalse(srv_mod.probe_antigravity_hook_installed(Path(td) / "no_such_hooks.json"))
+            dir_target = Path(td) / "hooks_dir"
+            dir_target.mkdir()
+            with mock.patch.object(srv_mod.time, "sleep") as m_sleep:
+                self.assertFalse(srv_mod.probe_antigravity_hook_installed(dir_target))
+                m_sleep.assert_not_called()
+            bad_json = Path(td) / "bad.json"
+            bad_json.write_text("{broken", encoding="utf-8")
+            self.assertFalse(srv_mod.probe_antigravity_hook_installed(bad_json))
+            bad_utf8 = Path(td) / "bad_utf8.json"
+            bad_utf8.write_bytes(b"\xff\xfe\xfd")
+            self.assertFalse(srv_mod.probe_antigravity_hook_installed(bad_utf8))
+            deep_json = Path(td) / "deep.json"
+            deep_json.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+            self.assertFalse(srv_mod.probe_antigravity_hook_installed(deep_json))
+            with mock.patch.object(Path, "read_text", side_effect=OSError("disk offline")):
+                self.assertIsNone(srv_mod.probe_antigravity_hook_installed(hooks_file))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,7 @@ from idlecrews.blank_finder import (
 )
 from idlecrews.i18n import resolve_language, tr, tr_menu
 from idlecrews.paths import get_config_dir, get_logs_dir, get_profile_dir, get_repo_root, is_debug_logging_enabled
-from idlecrews.server import IdleCrewsServer
+from idlecrews.server import IdleCrewsServer, _HOOK_LOCK, probe_antigravity_hook_installed
 
 if sys.platform != "win32":  # pragma: no cover
     raise RuntimeError("overlay_win.py is Windows-only; on macOS/Linux use Start_Mac.command, Start_Linux.sh, or python3 -m idlecrews")
@@ -423,6 +423,7 @@ class WindowsOverlayApp:
         self.only_on_ai_apps: bool = bool(self._cfg.get("only_on_ai_apps", False))
         self.dodge_cursor: bool = bool(self._cfg.get("dodge_cursor", False))
         self.auto_launch_with_antigravity: bool = bool(self._cfg.get("auto_launch_with_antigravity", False))
+        self._reconcile_auto_launch_hook(notify=False)
         self.host_titles: Tuple[str, ...] = tuple(self._cfg.get("host_apps") or DEFAULT_HOST_TITLES)
         self.auto_blank: bool = bool(self._cfg.get("auto_blank", False) and self._cfg.get("blank_scan_consented", False))
         self.consented: bool = bool(self._cfg.get("blank_scan_consented", False))
@@ -774,8 +775,28 @@ class WindowsOverlayApp:
         self._bump_rev()
         self.sync_tray_menu()
 
+    def _reconcile_auto_launch_hook(self, *, notify: bool = False) -> bool:
+        """Reconcile in-memory auto_launch_with_antigravity against ~/.gemini/config/hooks.json.
+
+        Never writes/clobbers overlay.json; preserves state when hooks.json is transiently unreadable (PermissionError).
+        """
+        changed = False
+        with _HOOK_LOCK:
+            if not self.auto_launch_with_antigravity:
+                return False
+            hook_state = probe_antigravity_hook_installed()
+            if hook_state is False:
+                self.auto_launch_with_antigravity = False
+                changed = True
+            eff = self.auto_launch_with_antigravity
+        if changed and notify:
+            self._bump_rev()
+            self.sync_tray_menu()
+        return eff
+
     # --- HTTP Overlay Bridge methods (called from ui/index.html) ---
     def get_overlay_state(self) -> Dict[str, Any]:
+        eff_auto_launch = self._reconcile_auto_launch_hook(notify=True)
         with self.server._lock:
             lg = self.server.engine.get_language()
             theme = self.server.engine.theme
@@ -791,7 +812,7 @@ class WindowsOverlayApp:
             "dodge_cursor": self.dodge_cursor,
             "auto_fit_size": self.auto_fit_size,
             "only_on_ai_apps": self.only_on_ai_apps,
-            "auto_launch_with_antigravity": self.auto_launch_with_antigravity,
+            "auto_launch_with_antigravity": eff_auto_launch,
             "antigravity_installed": any(
                 d.exists() or d.parent.exists()
                 for d in (getattr(self.server.engine.live_adapter, "brain_dirs", None) or [self.server.engine.live_adapter.brain_dir])
@@ -1139,16 +1160,17 @@ class WindowsOverlayApp:
         if "auto_launch_with_antigravity" in data and isinstance(data["auto_launch_with_antigravity"], bool):
             want_hook = data["auto_launch_with_antigravity"]
             hook_ok = False
-            try:
-                from idlecrews.sync_titles import set_antigravity_hook
-                hook_ok = bool(set_antigravity_hook(want_hook))
-            except Exception:
-                hook_ok = False
-            if hook_ok:
-                self.auto_launch_with_antigravity = want_hook
-                changed_cfg = True
-            else:
-                hook_error = True
+            with _HOOK_LOCK:
+                try:
+                    from idlecrews.sync_titles import set_antigravity_hook
+                    hook_ok = bool(set_antigravity_hook(want_hook))
+                except Exception:
+                    hook_ok = False
+                if hook_ok:
+                    self.auto_launch_with_antigravity = want_hook
+                    changed_cfg = True
+                else:
+                    hook_error = True
 
         if "input_focus" in data and isinstance(data["input_focus"], bool) and not ignore_pagehide:
             want_focus = data["input_focus"] and not (self.click_through or data.get("click_through") is True)
@@ -2253,6 +2275,8 @@ class WindowsOverlayApp:
                 is_fs_active = _is_fullscreen_app_active()
                 if tick_n % 9 == 0 and not is_fs_active:
                     self._ensure_on_visible_monitor_and_dpi()
+                if tick_n % 10 == 0 and self.auto_launch_with_antigravity:
+                    self._reconcile_auto_launch_hook(notify=True)
                 if not self.only_on_ai_apps or (self._bound_at_mono > 0.0 and (time.monotonic() - self._bound_at_mono) < 4.5):
                     if is_fs_active:
                         continue
@@ -2340,18 +2364,29 @@ class WindowsOverlayApp:
         self._save_config()
 
     def _toggle_auto_launch(self, _icon=None, _item=None) -> None:
-        want = not self.auto_launch_with_antigravity
-        hook_ok = False
-        try:
-            from idlecrews.sync_titles import set_antigravity_hook
-
-            hook_ok = bool(set_antigravity_hook(want))
-        except Exception:
+        changed = False
+        reconciled_drop = False
+        with _HOOK_LOCK:
+            if self.auto_launch_with_antigravity and probe_antigravity_hook_installed() is False:
+                self.auto_launch_with_antigravity = False
+                reconciled_drop = True
+            want = not self.auto_launch_with_antigravity
             hook_ok = False
-        if hook_ok:
-            self.auto_launch_with_antigravity = want
+            try:
+                from idlecrews.sync_titles import set_antigravity_hook
+
+                hook_ok = bool(set_antigravity_hook(want))
+            except Exception:
+                hook_ok = False
+            if hook_ok:
+                self.auto_launch_with_antigravity = want
+                changed = True
+        if changed:
             self._bump_rev()
             self._save_config()
+            self.sync_tray_menu()
+        elif reconciled_drop:
+            self._bump_rev()
             self.sync_tray_menu()
 
     def _pick_dodge_corner(self, mx: int, my: int) -> Optional[Tuple[int, int, Tuple[int, int, int, int], int]]:

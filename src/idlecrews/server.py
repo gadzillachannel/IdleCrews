@@ -26,21 +26,50 @@ _HOOK_LOCK = threading.Lock()
 _WIN_CLIPBOARD_DLLS: Optional[Tuple[Any, Any]] = None
 
 
-def _is_antigravity_hook_installed(hooks_path: Path) -> bool:
-    """Return True iff ~/.gemini/config/hooks.json has an enabled idlecrews-title-sync entry."""
-    if not hooks_path.is_file():
+def probe_antigravity_hook_installed(hooks_path: Optional[Path] = None) -> Optional[bool]:
+    """Probe whether ~/.gemini/config/hooks.json has an enabled idlecrews-title-sync entry.
+
+    Returns:
+      - True:  hooks.json exists and contains an enabled dict entry for 'idlecrews-title-sync'
+      - False: hooks.json is missing, empty, invalid JSON, or lacks an enabled entry
+      - None:  transient I/O / PermissionError reading an existing hooks.json (indeterminate)
+    """
+    target = hooks_path if hooks_path is not None else (Path.home() / ".gemini" / "config" / "hooks.json")
+    raw_txt: Optional[str] = None
+    for attempt in range(3):
+        try:
+            raw_txt = target.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
+            break
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return False
+        except PermissionError:
+            try:
+                if target.is_dir():
+                    return False
+            except OSError:
+                pass
+            if attempt == 2:
+                return None
+            time.sleep(0.02)
+        except OSError:
+            return None
+        except ValueError:
+            return False
+    if not raw_txt or not raw_txt.strip():
         return False
     try:
-        raw_txt = hooks_path.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00")
-        if not raw_txt.strip():
-            return False
         raw_h = json.loads(raw_txt)
-        if not isinstance(raw_h, dict):
-            return False
-        ent = raw_h.get("idlecrews-title-sync")
-        return isinstance(ent, dict) and ent.get("enabled", True) is not False
-    except Exception:
+    except (ValueError, RecursionError):
         return False
+    if not isinstance(raw_h, dict):
+        return False
+    ent = raw_h.get("idlecrews-title-sync")
+    return isinstance(ent, dict) and ent.get("enabled", True) is not False
+
+
+def _is_antigravity_hook_installed(hooks_path: Path) -> bool:
+    """Return True iff ~/.gemini/config/hooks.json has an enabled idlecrews-title-sync entry."""
+    return probe_antigravity_hook_installed(hooks_path) is True
 
 
 def _get_win_clipboard_dlls() -> Tuple[Any, Any]:

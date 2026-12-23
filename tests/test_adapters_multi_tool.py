@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -109,9 +110,10 @@ class MultiToolAdaptersTests(unittest.TestCase):
 
     def test_codex_cli_jsonl_session_and_function_call(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            sess_dir = Path(td) / "2026" / "12" / "07"
+            today = datetime.now().date()
+            sess_dir = Path(td) / f"{today.year:04d}" / f"{today.month:02d}" / f"{today.day:02d}"
             sess_dir.mkdir(parents=True)
-            f = sess_dir / "rollout-2026-12-07-001.jsonl"
+            f = sess_dir / f"rollout-{today.isoformat()}-001.jsonl"
             rows = [
                 {"type": "session_meta", "payload": {"id": "codex-01", "cwd": "/home/dev/backend-api"}},
                 {"type": "turn_context", "payload": {"model": "o3-mini", "cwd": "/home/dev/backend-api"}},
@@ -155,7 +157,10 @@ class MultiToolAdaptersTests(unittest.TestCase):
 
     def test_webhook_ttl_tasks_done_and_demo_to_live_auto_switch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"IDLECREWS_DATA_DIR": td}):
+            with mock.patch.dict(
+                os.environ,
+                {"IDLECREWS_DATA_DIR": td, "ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""},
+            ):
                 eng = WorldEngine(initial_mode="demo", style_path=Path(td) / "config" / "style.json")
                 self.assertEqual(eng.mode, "demo")
                 res = eng.ingest_event(
