@@ -38,10 +38,61 @@ def _detect_repo_root() -> str:
 _REPO_ROOT = _detect_repo_root()
 
 
+def _normalize_homebrew_opt_path(raw_path: str, is_python: bool = False) -> str:
+    """Convert versioned Homebrew Cellar paths into upgrade-safe /opt/<formula>/... paths on POSIX."""
+    if sys.platform == "win32" or not raw_path:
+        return raw_path
+    opt_libexec = (os.environ.get("IDLECREWS_HOMEBREW_OPT") or "").strip()
+    if not is_python and opt_libexec:
+        try:
+            real_p = os.path.realpath(raw_path)
+            real_opt = os.path.realpath(opt_libexec)
+            if real_p == real_opt or real_p.startswith(real_opt + os.sep):
+                rel = os.path.relpath(real_p, real_opt)
+                cand = os.path.normpath(os.path.join(opt_libexec, rel))
+                if os.path.isfile(cand):
+                    return cand
+        except OSError:
+            pass
+    for probe in (raw_path, os.path.realpath(raw_path)):
+        probe_s = probe.replace("\\", "/")
+        marker = "/Cellar/"
+        idx = probe_s.find(marker)
+        if idx < 0:
+            continue
+        prefix = probe_s[:idx]
+        after = probe_s[idx + len(marker) :]
+        parts = after.split("/", 2)
+        if len(parts) < 3 or not parts[0] or not parts[1] or not parts[2]:
+            continue
+        formula, _ver, rest = parts
+        opt_dir = f"{prefix}/opt/{formula}"
+        if not os.path.isdir(opt_dir):
+            continue
+        if is_python:
+            py_env = (os.environ.get("IDLECREWS_PYTHON_BIN") or "").strip()
+            if py_env and py_env.replace("\\", "/").startswith(opt_dir + "/") and _is_real_python_exe(py_env):
+                return py_env
+            py_names = []
+            if "@" in formula:
+                ver_suffix = formula.split("@", 1)[1].strip()
+                if ver_suffix:
+                    py_names.append(f"python{ver_suffix}")
+            py_names.extend(["python3", "python"])
+            for nm in py_names:
+                cand_bin = f"{opt_dir}/bin/{nm}"
+                if _is_real_python_exe(cand_bin):
+                    return cand_bin
+        cand = f"{opt_dir}/{rest}"
+        if os.path.isfile(cand):
+            return cand
+    return raw_path
+
+
 def _resolve_hook_script_path() -> str:
-    """Return on-disk path to sync_titles.py (supports frozen PyInstaller _MEIPASS/hooks/sync_titles.py)."""
+    """Return on-disk path to sync_titles.py (supports frozen PyInstaller _MEIPASS/hooks/sync_titles.py & Homebrew opt_libexec)."""
     if not getattr(sys, "frozen", False):
-        return _SCRIPT_PATH
+        return _normalize_homebrew_opt_path(_SCRIPT_PATH, is_python=False)
     cands = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -53,7 +104,7 @@ def _resolve_hook_script_path() -> str:
     for p in cands:
         if os.path.isfile(p):
             return os.path.abspath(p)
-    return _SCRIPT_PATH
+    return _normalize_homebrew_opt_path(_SCRIPT_PATH, is_python=False)
 
 
 def _dir_is_writable_fast(path: str) -> bool:
@@ -1077,12 +1128,16 @@ def _resolve_console_python(python_exe: str = "") -> str:
                 if _is_real_python_exe(p):
                     return p
         return ""
+    if sys.platform != "win32" and not python_exe:
+        env_py = (os.environ.get("IDLECREWS_PYTHON_BIN") or "").strip()
+        if env_py and _is_real_python_exe(env_py):
+            return _normalize_homebrew_opt_path(env_py, is_python=True)
     if _is_real_python_exe(cand):
-        return cand
+        return _normalize_homebrew_opt_path(cand, is_python=True)
     for name in ("python3", "python"):
         found = shutil.which(name) or ""
         if _is_real_python_exe(found):
-            return found
+            return _normalize_homebrew_opt_path(found, is_python=True)
     return ""
 
 

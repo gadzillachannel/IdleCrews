@@ -1,5 +1,5 @@
 # IdleCrews Webhook Examples (Windows PowerShell 5.1 & 7+, UTF-8 safe for EN/TH/CJK!)
-# Run IdleCrews first (Start_Overlay.bat or Start_Preview.bat), then execute any block below.
+# Run IdleCrews first (IdleCrews.exe, Start_Overlay.bat, or Start_Preview.bat), then execute any block below.
 
 $Url = if ($env:IDLECREWS_URL) { $env:IDLECREWS_URL } else { "http://127.0.0.1:47821/api/event" }
 

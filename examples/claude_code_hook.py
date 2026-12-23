@@ -275,11 +275,67 @@ def _is_real_python_exe(path: str) -> bool:
         return False
 
 
+def _normalize_homebrew_opt_path(raw_path: str, is_python: bool = False) -> str:
+    """Convert versioned Homebrew Cellar paths into upgrade-safe /opt/<formula>/... paths on POSIX."""
+    if sys.platform == "win32" or not raw_path:
+        return raw_path
+    opt_libexec = (os.environ.get("IDLECREWS_HOMEBREW_OPT") or "").strip()
+    if not is_python and opt_libexec:
+        try:
+            real_p = os.path.realpath(raw_path)
+            real_opt = os.path.realpath(opt_libexec)
+            if real_p == real_opt or real_p.startswith(real_opt + os.sep):
+                rel = os.path.relpath(real_p, real_opt)
+                cand = os.path.normpath(os.path.join(opt_libexec, rel))
+                if os.path.isfile(cand):
+                    return cand
+        except OSError:
+            pass
+    for probe in (raw_path, os.path.realpath(raw_path)):
+        probe_s = probe.replace("\\", "/")
+        marker = "/Cellar/"
+        idx = probe_s.find(marker)
+        if idx < 0:
+            continue
+        prefix = probe_s[:idx]
+        after = probe_s[idx + len(marker) :]
+        parts = after.split("/", 2)
+        if len(parts) < 3 or not parts[0] or not parts[1] or not parts[2]:
+            continue
+        formula, _ver, rest = parts
+        opt_dir = f"{prefix}/opt/{formula}"
+        if not os.path.isdir(opt_dir):
+            continue
+        if is_python:
+            py_env = (os.environ.get("IDLECREWS_PYTHON_BIN") or "").strip()
+            if py_env and py_env.replace("\\", "/").startswith(opt_dir + "/") and _is_real_python_exe(py_env):
+                return py_env
+            py_names = []
+            if "@" in formula:
+                ver_suffix = formula.split("@", 1)[1].strip()
+                if ver_suffix:
+                    py_names.append(f"python{ver_suffix}")
+            py_names.extend(["python3", "python"])
+            for nm in py_names:
+                cand_bin = f"{opt_dir}/bin/{nm}"
+                if _is_real_python_exe(cand_bin):
+                    return cand_bin
+        cand = f"{opt_dir}/{rest}"
+        if os.path.isfile(cand):
+            return cand
+    return raw_path
+
+
 def _resolve_hook_python() -> str:
     """Return a real console Python interpreter for hook commands (never pythonw.exe, frozen .exe, or WindowsApps stub)."""
     import glob
     import shutil
     import subprocess
+
+    if sys.platform != "win32":
+        env_py = (os.environ.get("IDLECREWS_PYTHON_BIN") or "").strip()
+        if env_py and _is_real_python_exe(env_py):
+            return _normalize_homebrew_opt_path(env_py, is_python=True)
 
     venv_fallback = ""
     if not getattr(sys, "frozen", False) and sys.executable:
@@ -291,7 +347,7 @@ def _resolve_hook_python() -> str:
             if "\\idlecrews\\.venv\\" in low_self:
                 venv_fallback = cand_self
             else:
-                return cand_self
+                return _normalize_homebrew_opt_path(cand_self, is_python=True)
     names = ("python.exe", "python3.exe") if sys.platform == "win32" else ("python3", "python")
     for d in os.environ.get("PATH", "").split(os.pathsep):
         d = d.strip().strip('"')
@@ -300,7 +356,7 @@ def _resolve_hook_python() -> str:
         for nm in names:
             cand = os.path.join(d, nm)
             if _is_real_python_exe(cand):
-                return cand
+                return _normalize_homebrew_opt_path(cand, is_python=True)
     if sys.platform == "win32":
         py_launcher = shutil.which("py") or os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "py.exe")
         if os.path.isfile(py_launcher):
@@ -328,8 +384,8 @@ def _resolve_hook_python() -> str:
         for name in ("python3", "python"):
             found = shutil.which(name) or ""
             if _is_real_python_exe(found):
-                return found
-    return venv_fallback
+                return _normalize_homebrew_opt_path(found, is_python=True)
+    return _normalize_homebrew_opt_path(venv_fallback, is_python=True)
 
 
 def _drain_stdin_bounded(limit: int = 131072) -> None:
@@ -353,8 +409,13 @@ def _ps_safe_literal(raw_path: str) -> str:
 
 def _build_failopen_command(script_path: Path, python_exe: str = "") -> str:
     """Wrap hook in a 1-line fail-open wrapper so moving/deleting IdleCrews (or upgrading Python) ALWAYS exits 0!"""
-    py = python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3")
-    resolved_sp = str(script_path.resolve())
+    py = _normalize_homebrew_opt_path(
+        python_exe or _resolve_hook_python() or ("python" if sys.platform == "win32" else "python3"),
+        is_python=True,
+    )
+    resolved_sp = _normalize_homebrew_opt_path(
+        os.path.abspath(str(script_path)) if sys.platform != "win32" else str(script_path.resolve())
+    )
     if sys.platform != "win32":
         import shlex
 
@@ -398,7 +459,12 @@ def _strip_idlecrews_entries(arr: list) -> Tuple[list, int]:
 
 
 def install_claude_hook(script_path: Optional[Path] = None, settings_path: Optional[Path] = None) -> Tuple[bool, str]:
-    target_script = (script_path or Path(__file__)).resolve()
+    raw_target = script_path or Path(__file__)
+    target_script = (
+        Path(_normalize_homebrew_opt_path(os.path.abspath(str(raw_target))))
+        if sys.platform != "win32"
+        else raw_target.resolve()
+    )
     cfg_path = settings_path or _claude_settings_path()
     py_bin = _resolve_hook_python()
     if not py_bin:

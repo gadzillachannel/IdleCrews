@@ -44,22 +44,37 @@ class Idlecrews < Formula
     (bin/"idlecrews").write <<~SH
       #!/bin/bash
       export PYTHONPATH="#{opt_libexec}/src${PYTHONPATH:+:$PYTHONPATH}"
-      export PYTHONUTF8="1"#{helper_export}
+      export PYTHONUTF8="1"
+      export IDLECREWS_HOMEBREW_OPT="#{opt_libexec}"
+      export IDLECREWS_PYTHON_BIN="#{Formula["python@3.12"].opt_bin}/python3.12"#{helper_export}
       exec "#{Formula["python@3.12"].opt_bin}/python3.12" -m idlecrews "$@"
     SH
     chmod 0755, bin/"idlecrews"
   end
 
   def caveats
-    <<~EOS
-      Run `idlecrews` to launch the floating macOS Manual Overlay (zero privacy permissions required),
-      or `idlecrews --preview` for browser / OBS mode (http://127.0.0.1:47821/?obs=1&fps=60).
-    EOS
+    if OS.mac?
+      <<~EOS
+        Run `idlecrews` to launch the floating macOS Manual Overlay (zero privacy permissions required),
+        or `idlecrews --preview` for browser / OBS mode (http://127.0.0.1:47821/?obs=1&fps=60).
+
+        Before uninstalling, clean up optional IDE hooks with:
+          idlecrews --uninstall-cleanup && brew uninstall idlecrews
+      EOS
+    else
+      <<~EOS
+        Run `idlecrews` for browser / OBS mode (http://127.0.0.1:47821/?obs=1&fps=60).
+
+        Before uninstalling, clean up optional IDE hooks with:
+          idlecrews --uninstall-cleanup && brew uninstall idlecrews
+      EOS
+    end
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/idlecrews --version")
-    if OS.mac? && (libexec/"idlecrews-mac-overlay").exist?
+    if OS.mac?
+      assert_predicate libexec/"idlecrews-mac-overlay", :executable?
       assert_match version.to_s, shell_output("#{libexec}/idlecrews-mac-overlay --version")
     end
   end

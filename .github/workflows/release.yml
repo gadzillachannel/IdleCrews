@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   build-artifacts:
+    timeout-minutes: 30
     runs-on: windows-latest
     outputs:
       version: ${{ steps.read_ver.outputs.version }}
@@ -86,7 +87,10 @@ jobs:
           import json, os, subprocess, tempfile, time, urllib.request
           exe = 'dist/IdleCrews/IdleCrews.exe'
           env = os.environ.copy()
-          env['IDLECREWS_DATA_DIR'] = tempfile.mkdtemp(prefix='ic_exe_ci_')
+          tmp_home = tempfile.mkdtemp(prefix='ic_exe_ci_')
+          env['IDLECREWS_DATA_DIR'] = tmp_home
+          env['USERPROFILE'] = tmp_home
+          env['HOME'] = tmp_home
           env['IDLECREWS_NO_TRAY'] = '1'
           r_ver = subprocess.run([exe, '--version'], env=env, capture_output=True, text=True, timeout=15)
           assert r_ver.returncode == 0, f'--version rc={r_ver.returncode} err={r_ver.stderr}'
@@ -132,12 +136,13 @@ jobs:
             dist/SHA256SUMS.txt
 
   # Optional free Open-Source Code Signing via SignPath Foundation.
-  # Configure your SignPath Artifact Configuration to extract & sign both IdleCrews.exe
-  # inside IdleCrews-v*-windows-portable.zip AND IdleCrews-v*-windows-setup.exe.
+  # Note: Inno Setup uses LZMA2 solid compression, so SignPath must be configured for 2-stage
+  # signing (sign IdleCrews.exe before iscc/inside portable.zip, then sign IdleCrews-v*-windows-setup.exe).
   # Activates automatically once SignPath Foundation approves the repository and you set:
   #   Variables: SIGNPATH_ENABLED=true, SIGNPATH_ORG_ID, SIGNPATH_PROJECT_SLUG
   #   Secret:    SIGNPATH_API_TOKEN
   sign-with-signpath:
+    timeout-minutes: 75
     needs: build-artifacts
     if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ENABLED == 'true' }}
     runs-on: windows-latest
@@ -162,12 +167,15 @@ jobs:
           path: signed_dist/*
 
   publish-github-release:
+    timeout-minutes: 15
     needs: [build-artifacts, sign-with-signpath]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-artifacts.result == 'success' && (needs.sign-with-signpath.result == 'success' || needs.sign-with-signpath.result == 'skipped') }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download base release artifacts (preserves source ZIP)
         uses: actions/download-artifact@v4
         with:
@@ -243,9 +251,18 @@ jobs:
           sha256sum "${expected[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate Release Notes from CHANGELOG.md
+        env:
+          REL_VER: ${{ needs.build-artifacts.outputs.version }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/build_release_notes.py --version "${REL_VER}" --repo "${REPO_SLUG}" --out release_notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release_notes.md
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: release_files/*
@@ -255,6 +272,7 @@ jobs:
   #   Variables: HOMEBREW_TAP_ENABLED=true, HOMEBREW_TAP_REPO=gadzillachannel/homebrew-tap
   #   Secret:    HOMEBREW_TAP_TOKEN (fine-grained PAT with Contents: Read & Write on the tap repo)
   update-homebrew-tap:
+    timeout-minutes: 15
     needs: [build-artifacts, sign-with-signpath, publish-github-release]
     if: ${{ always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && needs.build-artifacts.result == 'success' && needs.publish-github-release.result == 'success' && vars.HOMEBREW_TAP_ENABLED == 'true' }}
     runs-on: ubuntu-latest
@@ -270,6 +288,7 @@ jobs:
           set -euo pipefail
           TAR_URL="https://github.com/${REPO_SLUG}/archive/refs/tags/v${REL_VER}.tar.gz"
           curl -fsSL --retry 3 --retry-delay 3 "$TAR_URL" -o release_tag.tar.gz
+          gzip -t release_tag.tar.gz
           export TAR_SHA="$(sha256sum release_tag.tar.gz | awk '{print $1}')"
           echo "sha256=${TAR_SHA}"
           python3 - <<'PY'

@@ -72,9 +72,9 @@
     return Array.from(clean).slice(0, 32).join("");
   }
 
-  function applyPrivacyName(rawName, idx, isSub) {
+  function applyPrivacyName(rawName, slotNum, isSub) {
     if (state.privacy_mode === "minimal") {
-      return isSub ? `Sub #${idx + 1}` : `Agent ${String.fromCharCode(65 + (idx % 26))}`;
+      return isSub ? `Sub #${slotNum}` : `Crew #${slotNum}`;
     }
     return rawName;
   }
@@ -85,7 +85,11 @@
       if (state.privacy_mode !== "minimal") return c.project;
       const key = String(c.project || "");
       if (!key) return "";
-      if (!slotMap.has(key)) slotMap.set(key, `Project #${slotMap.size + 1}`);
+      if (!slotMap.has(key)) {
+        const idx = slotMap.size;
+        const lbl = idx < 26 ? `Project ${String.fromCharCode(65 + idx)}` : `Project ${idx + 1}`;
+        slotMap.set(key, lbl);
+      }
       return slotMap.get(key);
     });
   }
@@ -261,9 +265,13 @@
     const isMin = state.privacy_mode === "minimal";
     const sanitizeList = (arr) => {
       const mappedProjs = mapPrivacyProjects(arr);
+      let capSlot = 0;
+      let subSlot = 0;
       return arr.map((c, idx) => {
         const customName = isMin ? "" : (state.renames[c.id] || "");
-        const name = customName || applyPrivacyName(c.name, idx, Boolean(c.is_subagent));
+        const isSub = Boolean(c.is_subagent);
+        const slotNum = isSub ? (++subSlot) : (++capSlot);
+        const name = customName || applyPrivacyName(c.name, slotNum, isSub);
         const full_name = customName || (isMin ? name : (c.full_name || name));
         const project = mappedProjs[idx];
         const detail = isMin ? "" : c.detail;

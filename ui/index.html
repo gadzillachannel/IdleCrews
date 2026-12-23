@@ -818,12 +818,12 @@
       <!-- One-Time Overlay Control Micro Hint -->
       <div id="overlayMicroHint" class="overlay-micro-hint" data-i18n="hint.overlay_micro">Drag = Spin 3D · Right-Drag = Move · Scroll = Zoom · Right-Click = Menu</div>
 
-      <!-- Inline Permission & Plain-Language Explanation Modal for Auto-Blank Space -->
+      <!-- Inline Permission & Plain-Language Explanation Modal for Auto-Park in Blank Space -->
       <div id="consentModal" class="consent-backdrop">
         <div class="consent-card">
-          <h4 data-i18n="consent.title">🎯 Permission: Auto-Jump to Blank Space</h4>
+          <h4 data-i18n="consent.title">🎯 Permission: Auto-Park in Blank Space</h4>
           <div style="color:var(--muted)" data-i18n="consent.desc">
-            IdleCrews stays in Manual Drag Mode by default. Turning on Auto-Blank lets it detect empty areas on your IDE window:
+            IdleCrews stays in Manual Drag Mode by default. Turning on Auto-Park lets it detect empty areas on your IDE window:
           </div>
           <ul>
             <li data-i18n="consent.li1">Reads a tiny low-res grayscale thumbnail in RAM only (~5 ms)</li>
@@ -1277,6 +1277,8 @@
           if (emptyCursorCmd && res) {
             if (res.frozen && res.platform === "win32") {
               emptyCursorCmd.textContent = "IdleCrews.exe --install-cursor-hook";
+            } else if (isMacOverlay || res.cli_installed) {
+              emptyCursorCmd.textContent = "idlecrews --install-cursor-hook";
             } else if (res.platform && res.platform !== "win32") {
               emptyCursorCmd.textContent = "python3 examples/cursor_hook.py --install";
             } else {

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Try Live Interactive Web Demo
+    url: https://gadzillachannel.github.io/IdleCrews/
+    about: Test IdleCrews directly in your browser with zero download.
+  - name: Documentation (English & Thai)
+    url: https://github.com/gadzillachannel/IdleCrews#readme
+    about: Quick Start, OBS Browser Source setup, Troubleshooting, and Uninstall guides (EN / README.th.md).
+  - name: Report a Security Vulnerability
+    url: https://github.com/gadzillachannel/IdleCrews/security/advisories/new
+    about: Please report security or privacy vulnerabilities privately rather than in a public issue.

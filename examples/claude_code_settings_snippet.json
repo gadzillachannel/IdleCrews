@@ -1,5 +1,5 @@
 {
-  "_comment": "Recommended: run `python examples/claude_code_hook.py --install` (Windows) or `python3 examples/claude_code_hook.py --install` (macOS/Linux) for automatic safe fail-open installation (handles spaces, $, and missing Python). IdleCrews also auto-detects Claude Code with ZERO hooks via ~/.claude/projects/.",
+  "_comment": "POSIX (macOS/Linux) manual reference ONLY — do NOT copy this '_comment' key into ~/.claude/settings.json. Recommended on ALL OSes: run `idlecrews --install-claude-hook` (Homebrew/pip) or `python examples/claude_code_hook.py --install` (Windows) / `python3 examples/claude_code_hook.py --install` (macOS/Linux) for automatic safe fail-open installation (handles spaces, $, and missing Python). IdleCrews also auto-detects Claude Code with ZERO hooks via ~/.claude/projects/.",
   "hooks": {
     "UserPromptSubmit": [
       {

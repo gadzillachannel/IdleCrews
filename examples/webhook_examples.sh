@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # IdleCrews Webhook Examples (macOS / Linux)
-# Run IdleCrews first (./Start_Mac.command or ./Start_Linux.sh), then run any curl command below.
+# Run IdleCrews first (`idlecrews`, ./Start_Mac.command, or ./Start_Linux.sh), then run any curl command below.
 
 URL="${IDLECREWS_URL:-http://127.0.0.1:47821/api/event}"
 

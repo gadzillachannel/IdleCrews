@@ -3,6 +3,9 @@ setlocal EnableExtensions
 pushd "%~dp0"
 setlocal EnableDelayedExpansion
 set "PYTHONUTF8=1"
+
+rem 0. Guard against double-clicking directly inside an unextracted ZIP preview!
+if not exist "!CD!\IdleCrews.exe" if not exist "!CD!\src\idlecrews\__init__.py" goto :unextracted_zip
 echo.
 echo ====================================================================
 echo  IdleCrews - Clean Uninstall Helper
@@ -31,23 +34,31 @@ if exist "!CD!\IdleCrews.exe" (
   "!CD!\IdleCrews.exe" --uninstall-cleanup
   if errorlevel 1 echo [WARN] Hook cleanup returned non-zero status.
 ) else (
-  set "PY_CMD="
+  set "PY_EXE="
+  set "PY_ARGS="
   where py >nul 2>&1
   if not errorlevel 1 (
     py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-    if not errorlevel 1 set "PY_CMD=py -3"
-  )
-  if not defined PY_CMD (
-    where python >nul 2>&1
     if not errorlevel 1 (
-      python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-      if not errorlevel 1 set "PY_CMD=python"
+      set "PY_EXE=py"
+      set "PY_ARGS=-3"
     )
   )
-  if defined PY_CMD (
-    if exist "!CD!\src\idlecrews\sync_titles.py" !PY_CMD! -S "!CD!\src\idlecrews\sync_titles.py" --uninstall-hook
-    if exist "!CD!\examples\claude_code_hook.py" !PY_CMD! -S "!CD!\examples\claude_code_hook.py" --uninstall
-    if exist "!CD!\examples\cursor_hook.py" !PY_CMD! -S "!CD!\examples\cursor_hook.py" --uninstall
+  if not defined PY_EXE (
+    for /f "delims=" %%P in ('where python 2^>nul') do (
+      if not defined PY_EXE (
+        echo "%%~fP" | findstr /i /c:"\Microsoft\WindowsApps\" >nul 2>&1
+        if errorlevel 1 (
+          "%%~fP" -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
+          if not errorlevel 1 set "PY_EXE=%%~fP"
+        )
+      )
+    )
+  )
+  if defined PY_EXE (
+    if exist "!CD!\src\idlecrews\sync_titles.py" "!PY_EXE!" !PY_ARGS! -S "!CD!\src\idlecrews\sync_titles.py" --uninstall-hook
+    if exist "!CD!\examples\claude_code_hook.py" "!PY_EXE!" !PY_ARGS! -S "!CD!\examples\claude_code_hook.py" --uninstall
+    if exist "!CD!\examples\cursor_hook.py" "!PY_EXE!" !PY_ARGS! -S "!CD!\examples\cursor_hook.py" --uninstall
   )
 )
 
@@ -86,3 +97,12 @@ pause
 endlocal
 popd
 exit /b 0
+
+:unextracted_zip
+echo.
+echo [IdleCrews] Please EXTRACT the ZIP folder first (Right-click ZIP -^> Extract All).
+echo.
+pause
+endlocal
+popd
+exit /b 1

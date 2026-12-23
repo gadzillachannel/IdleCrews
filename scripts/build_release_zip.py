@@ -4,7 +4,7 @@ Guarantees that local configs (config/*.json), logs/, .overlay_profile/, __pycac
 maintainer scripts, and accidental private paths/API keys are NEVER shipped to external users!
 
 Usage:
-    python scripts/build_release_zip.py [--out dist/IdleCrews-v1.0.0.zip] [--verify]
+    python scripts/build_release_zip.py [--out dist/IdleCrews-v1.1.0-source.zip] [--verify]
 """
 
 from __future__ import annotations
@@ -45,8 +45,10 @@ FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".pyd", ".log", ".tmp", ".bak", ".zip", ".
 
 # Generic secret & personal host-path patterns (maintainer-specific terms can live in gitignored .release_denylist.local)
 GENERIC_LEAK_RE = re.compile(
-    r"C:\\Users\\(?!(?:Alice|Bob|User|Example|YourName|Somchai)\b)[A-Za-z0-9._-]+"
+    r"[A-Za-z]:\\Users\\(?!(?:Alice|Bob|User|Example|YourName|Somchai)\b)[A-Za-z0-9._-]+"
+    r"|[A-Za-z]:\\Projects\\[A-Za-z0-9._-]+"
     r"|/Users/(?!(?:alice|bob|user|yourname|example)\b)[A-Za-z0-9._-]+"
+    r"|/home/(?!(?:alice|bob|user|yourname|example|linuxbrew|runner)\b)[A-Za-z0-9._-]+"
     r"|sk-(?:proj|ant)-[A-Za-z0-9_-]{16,}"
     r"|ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"

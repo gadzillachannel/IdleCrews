@@ -57,7 +57,7 @@
 | **เปิดเมนูด่วน (Quick Menu)** | **คลิกขวา** บนเวที หรือกดปุ่ม `⚙️ เมนู` |
 | **เปลี่ยนชื่อน้องๆ** | ดับเบิลคลิกที่ตัวละคร |
 | **กดให้ตัวละครทักทาย / ไปพัก** | คลิกที่ตัวละคร (หากทำงานเสร็จที่ฮับ น้องจะเดินไปนั่งพักที่โซนเลานจ์ พร้อมสลับไปยังแอป AI ที่เกี่ยวข้อง) |
-| **ปลดล็อกโหมดคลิกทะลุ (Click-Through)** | บน Windows: คลิกซ้ายที่ไอคอน IdleCrews ในถาดระบบมุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) · บน macOS: คลิกไอคอน IdleCrews บน **Menu Bar** ด้านบน |
+| **ปลดล็อกโหมดคลิกทะลุ (Click-Through)** | บน Windows: คลิกซ้ายที่ไอคอน IdleCrews ในถาดระบบมุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) · บน macOS: คลิกไอคอน IdleCrews บน **Menu Bar** ด้านบน แล้วติ๊กเอา **`Click-Through (Ignore Mouse)`** ออก |
 | **จับน้องตอนเปิดโหมด `🏀 โดดหนีเมาส์`** | กดปุ่ม **`Shift`** ค้างไว้เพื่อหยุดน้องชั่วคราว |
 | **ปิดโปรแกรม** | คลิกขวาบนเวที → กด **`✕ ปิดแอป`** ด้านล่างเมนู (หรือปิดจากไอคอนถาดระบบบน Windows / Menu Bar บน macOS) |
 
@@ -65,22 +65,30 @@
 
 ## วิธีเชื่อมต่อแอป AI เพิ่มเติม
 
-- **Antigravity / Claude Code / ComfyUI / LM Studio** *(ทดสอบกับโปรแกรมจริงแล้วบน Windows)* และ **Codex CLI / SD Forge / Ollama / KoboldCPP / llama.cpp** *(โหมด beta — ผ่านการทดสอบอัตโนมัติตามสเปก API)*: แค่เปิดใช้งานตามปกติ น้องๆ จะโผล่ขึ้นมาอัตโนมัติ (0 setup!) *(สำหรับ SD WebUI / Forge ให้ใส่ `--api` ใน `webui-user.bat` เพื่อดู `%` และจำนวน Step แบบเรียลไทม์; สำหรับ `llama-server` ให้เปิดธง `--slots` เพื่อจับจังหวะตอนกำลังตอบ)*
+- **Antigravity / Claude Code / ComfyUI / LM Studio** *(ทดสอบกับโปรแกรมจริงแล้วบน Windows)* และ **Codex CLI / SD Forge / Ollama / KoboldCPP / llama.cpp** *(โหมด beta — ผ่านการทดสอบอัตโนมัติตามสเปก API)*: แค่เปิดใช้งานตามปกติ น้องๆ จะโผล่ขึ้นมาอัตโนมัติ (0 setup!) *(สำหรับ LM Studio ใช้งานแชต GUI ได้ทันทีแม้ไม่ได้เปิด Local Server `:1234` และหากเปิด Server จะแสดงแท่น VRAM โมเดลเพิ่มด้วย; สำหรับ SD WebUI / Forge ให้ใส่ `--api` ใน `webui-user.bat` เพื่อดู `%` และจำนวน Step แบบเรียลไทม์; สำหรับ `llama-server` ให้เปิดธง `--slots` เพื่อจับจังหวะตอนกำลังตอบ)*
 - **Grok Build (Cursor เดิม) — กดคลิกเดียวในแอป ไม่ต้องลง Python ก็ใช้ได้บน Windows `.exe`!:**
-  - กดปุ่ม **`⚙️ เมนู`** (ใช้ได้ทั้งใน Windows Overlay คลิกขวา และแถบด้านบนของ Browser Preview บน macOS/Linux) → เปิดสวิตช์ **`⚡ เชื่อม Grok Build (Cursor)`** *(หรือกดในการ์ด `🔌 วิธีเชื่อมแอป AI` / รัน `IdleCrews.exe --install-cursor-hook` หรือ `"%LOCALAPPDATA%\Programs\IdleCrews\IdleCrews.exe" --install-cursor-hook` / `python examples/cursor_hook.py --install` — ใช้ไฟล์ `~/.cursor/hooks.json` เดียวกันทั้ง Grok Build และ Cursor)*
+  - กดปุ่ม **`⚙️ เมนู`** (ใช้ได้ทั้งใน Windows/macOS Overlay คลิกขวา และแถบด้านบนของ Browser Preview) → เปิดสวิตช์ **`⚡ เชื่อม Grok Build (Cursor)`** *(หรือกดในการ์ด `🔌 วิธีเชื่อมแอป AI` / รัน `IdleCrews.exe --install-cursor-hook` บน Windows, `idlecrews --install-cursor-hook` สำหรับ Homebrew/pip, หรือ `python examples/cursor_hook.py --install` จาก Source ZIP — ใช้ไฟล์ `~/.cursor/hooks.json` เดียวกันทั้ง Grok Build และ Cursor)*
 - **Claude Code Hook เสริมความไวแบบเรียลไทม์ (ไม่บังคับ — ปกติจับอัตโนมัติอยู่แล้ว):**
   ```bash
-  python examples/claude_code_hook.py --install
+  idlecrews --install-claude-hook             # Homebrew / pip
+  python examples/claude_code_hook.py --install  # Source ZIP (macOS/Linux ใช้ python3)
   ```
   *(ฮุกทั้งสองตัวเป็นแบบ Fail-Open ระดับ Shell Wrapper: ต่อให้ย้ายหรือลบโฟลเดอร์ IdleCrews หรือลบ/อัปเกรด Python/venv ในอนาคต ก็จะคืนรหัสผ่าน `0` + allow JSON เสมอ ไม่ทำให้ Claude Code หรือ Grok Build / Cursor ค้างหรือพังเด็ดขาด)*
+- **Aider / สคริปต์และ Pipeline ภายนอก (Webhook `POST /api/event`):**
+  ```bash
+  curl -X POST http://127.0.0.1:47821/api/event \
+    -H "Content-Type: application/json" \
+    -d '{"id":"my-agent-1","name":"Backend Agent","project":"API","activity":"coding","zone":"working","detail":"Refactoring auth","progress_pct":0.5}'
+  ```
+  ดูตัวอย่างครบชุดได้ที่ [`examples/webhook_examples.ps1`](examples/webhook_examples.ps1) (Windows PowerShell) และ [`examples/webhook_examples.sh`](examples/webhook_examples.sh) (macOS / Linux)
 
 ---
 
 ## ถ่ายคลิปลง TikTok / YouTube / สตรีมผ่าน OBS
 
-1. เปิด IdleCrews ทิ้งไว้ (**IdleCrews** จาก Start Menu / `IdleCrews.exe`, `Start_Overlay.bat` หรือ `Start_Preview.bat` สำหรับ Source ZIP บน Windows, `Start_Mac.command` บน macOS หรือ `./Start_Linux.sh` บน Linux)
+1. เปิด IdleCrews ทิ้งไว้ (**IdleCrews** จาก Start Menu / `IdleCrews.exe`, `Start_Overlay.bat` หรือ `Start_Preview.bat` สำหรับ Source ZIP บน Windows, `idlecrews` หรือ `Start_Mac.command` บน macOS หรือ `./Start_Linux.sh` บน Linux)
 2. ใน **OBS Studio** เพิ่ม Source แบบ **Browser**:
-   - **URL:** `http://127.0.0.1:47821/?obs=1&fps=60&lang=th&theme=dark`
+   - **URL:** `http://127.0.0.1:47821/?obs=1&fps=60&lang=th&theme=dark` *(ธงเสริมที่เลือกปรับได้: `&theme=light`, `&orbit=0`, `&dim=0`, `&yaw=0`, `&pitch=0.74`, `&zoom=12.8`, `?clean=1`)*
    - **ขนาด 16:9 (YouTube/Twitch):** `1280 × 720`
    - **ขนาด 9:16 (TikTok/Shorts/Reels):** `600 × 900`
 3. โหมด `?obs=1` จะซ่อนแถบปุ่มทั้งหมดและเปิดพื้นหลังโปร่งใสแบบ 32-bit RGBA แท้ (ยังคงเงาและแสงโฮโลแกรมสวยครบ!)
@@ -88,10 +96,12 @@
 
 ---
 
-## ความเป็นส่วนตัวและการถอนการติดตั้ง
+## ความเป็นส่วนตัว การแก้ปัญหาเบื้องต้น และการถอนการติดตั้ง
 
 - **ทำงานเฉพาะบนเครื่อง (`127.0.0.1`) เท่านั้น:** ไม่ส่งข้อมูลออกอินเทอร์เน็ต
 - **สิทธิ์สแกนพื้นที่ว่างบนจอ (Auto-Park):** ปิดไว้เป็นค่าเริ่มต้น จะทำงานต่อเมื่อคุณกดอนุญาตเองเท่านั้น อ่านภาพย่อขนาดเล็กใน RAM (~5 ms) ไม่เคยเซฟภาพลงเครื่อง และยกเลิกได้ทุกเมื่อผ่าน **`⚙️ เมนู → 🔒 ถอนสิทธิ์สแกน`** หรือถาดระบบ
+- **หาหน้าต่าง Overlay ไม่เจอบน Windows:** **คลิกซ้าย** ที่ไอคอน IdleCrews ในถาดระบบมุมขวาล่างใกล้เวลา (กดลูกศร **`^`** หากซ่อนอยู่) เพื่อดึงกลับมาด้านหน้า ปลดล็อก Click-Through และปลดสถานะ `เฉพาะแอป AI` ทันที
+- **พอร์ต `47821` ไม่ว่าง / เปลี่ยนโฟลเดอร์เก็บข้อมูล:** โปรแกรมจะสลับหาพอร์ตว่าง `47822–47829` หรือเปิดหน้าต่างที่รันอยู่ให้อัตโนมัติ (หรือกำหนดเองด้วย `--port 47900`) และสามารถย้ายโฟลเดอร์เก็บค่าตั้ง/log ได้ด้วยตัวแปรสภาพแวดล้อม `IDLECREWS_DATA_DIR=/path/to/dir`
 - **ลบโปรแกรมแบบสะอาดหมดจด (Windows):**
   - หากติดตั้งผ่าน **`IdleCrews-v*-windows-setup.exe`**: ถอนการติดตั้งได้จาก Windows **Settings → Installed Apps** (ตัวถอนการติดตั้งจะปิดโปรแกรม ลบฮุกเสริม และถามว่าจะลบ `%LOCALAPPDATA%\IdleCrews\` หรือไม่ให้อัตโนมัติ)
   - หากใช้แบบ Portable ZIP หรือ Source ZIP: ดับเบิลคลิก **`Uninstall_Cleanup.bat`** เพื่อปิดโปรแกรม ลบฮุกเสริมทั้งหมด และเลือกล้างข้อมูลใน `%LOCALAPPDATA%\IdleCrews\` จากนั้นลบโฟลเดอร์ IdleCrews ได้เลย

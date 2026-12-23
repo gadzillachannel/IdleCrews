@@ -217,6 +217,20 @@ def _run_mac_overlay(
     base_url = _format_browser_url(bind_host, chosen_port).rstrip("/")
     overlay_url = f"{base_url}/?overlay=1&mac=1"
     data_dir = get_data_root(repo_root)
+    pid_file = data_dir / "logs" / "overlay.pid"
+    my_pid = os.getpid()
+    try:
+        import json as _json
+
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_pid = pid_file.parent / f".overlay.{my_pid}.pid.tmp"
+        tmp_pid.write_text(
+            _json.dumps({"pid": my_pid, "port": chosen_port, "mode": "mac_overlay"}) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_pid, pid_file)
+    except Exception:
+        pass
     stop_ev = threading.Event()
     proc_holder: list[Optional[subprocess.Popen]] = [None]
 
@@ -314,6 +328,15 @@ def _run_mac_overlay(
             cand_srv.stop()
         except Exception:
             pass
+        try:
+            import json as _json
+
+            if pid_file.is_file():
+                rec = _json.loads(pid_file.read_text(encoding="utf-8-sig").lstrip("\ufeff\x00"))
+                if isinstance(rec, dict) and int(rec.get("pid") or 0) == my_pid:
+                    pid_file.unlink(missing_ok=True)
+        except Exception:
+            pass
         if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
             try:
                 signal.signal(signal.SIGTERM, prev_sigterm)
@@ -405,6 +428,7 @@ def main(argv=None) -> int:
                 import PIL.ImageGrab  # noqa: F401
                 import psutil  # noqa: F401
                 import pystray  # noqa: F401
+                import pystray._util.win32  # noqa: F401
         except Exception as exc:
             _safe_print(f"overlay import check failed: {exc}", sys.stderr)
             return 1

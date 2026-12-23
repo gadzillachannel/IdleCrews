@@ -278,8 +278,20 @@ class WorldEngine:
             tools.append({"id": "koboldcpp", "label": "KoboldCPP", "active": True})
         if "llamacpp" in local_servers:
             tools.append({"id": "llamacpp", "label": "llama.cpp", "active": True})
-        from idlecrews.paths import is_frozen
+        from idlecrews.paths import get_repo_root, is_frozen
+        import os as _os
+        import shutil as _shutil
         import sys as _sys
+
+        _repo_root = get_repo_root()
+        _cli_installed = bool(
+            _os.environ.get("IDLECREWS_MAC_OVERLAY_BIN")
+            or _os.environ.get("IDLECREWS_HOMEBREW_OPT")
+            or (
+                not (_repo_root / "examples" / "cursor_hook.py").is_file()
+                and bool(_shutil.which("idlecrews"))
+            )
+        )
 
         return {
             "ok": True,
@@ -290,6 +302,7 @@ class WorldEngine:
             "cursor": cursor_hook_installed,
             "platform": _sys.platform,
             "frozen": is_frozen(),
+            "cli_installed": _cli_installed,
             "local_ai_servers": local_servers,
             "active_sources": dict(self._last_source_counts),
         }

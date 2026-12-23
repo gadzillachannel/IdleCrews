@@ -7,21 +7,29 @@ set "PYTHONPATH=%CD%\src"
 rem 0. Guard against double-clicking directly inside an unextracted ZIP preview!
 if not exist "%CD%\src\idlecrews\__init__.py" goto :unextracted_zip
 
-rem 1. Locate Python 3.9+ (supports default python.org install via py.exe OR python on PATH)
-set "PY_CMD="
+rem 1. Locate Python 3.9+ (supports default python.org install via py.exe OR real python on PATH, skipping WindowsApps stub)
+set "PY_EXE="
+set "PY_ARGS="
 where py >nul 2>&1
 if not errorlevel 1 (
   py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PY_CMD=py -3"
-)
-if not defined PY_CMD (
-  where python >nul 2>&1
   if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
-    if not errorlevel 1 set "PY_CMD=python"
+    set "PY_EXE=py"
+    set "PY_ARGS=-3"
   )
 )
-if not defined PY_CMD goto :no_python
+if not defined PY_EXE (
+  for /f "delims=" %%P in ('where python 2^>nul') do (
+    if not defined PY_EXE (
+      echo "%%~fP" | findstr /i /c:"\Microsoft\WindowsApps\" >nul 2>&1
+      if errorlevel 1 (
+        "%%~fP" -c "import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)" >nul 2>&1
+        if not errorlevel 1 set "PY_EXE=%%~fP"
+      )
+    )
+  )
+)
+if not defined PY_EXE goto :no_python
 
 rem 2. Fast path A: dedicated IdleCrews local venv already bootstrapped
 set "VENV_DIR=%LOCALAPPDATA%\IdleCrews\.venv"
@@ -33,7 +41,7 @@ if exist "%VENV_PY%" (
 )
 
 rem 3. Fast path B: system Python already has optional Windows overlay packages installed
-%PY_CMD% -c "import pystray, win32gui, PIL, psutil" >nul 2>&1
+"%PY_EXE%" %PY_ARGS% -c "import pystray, win32gui, PIL, psutil" >nul 2>&1
 if not errorlevel 1 goto :launch_sys_py
 
 rem 4. First-run automatic setup into %LOCALAPPDATA%\IdleCrews\.venv (works even inside Program Files!)
@@ -43,7 +51,7 @@ echo Installing lightweight dependencies (pystray, pywin32, Pillow, psutil) into
 echo   %VENV_DIR%
 echo.
 if not exist "%LOCALAPPDATA%\IdleCrews" mkdir "%LOCALAPPDATA%\IdleCrews"
-%PY_CMD% -m venv --clear "%VENV_DIR%"
+"%PY_EXE%" %PY_ARGS% -m venv --clear "%VENV_DIR%"
 if errorlevel 1 goto :setup_failed
 "%VENV_PY%" -m pip install --disable-pip-version-check --retries 2 --timeout 15 -r "%CD%\requirements.txt"
 if errorlevel 1 goto :setup_failed
@@ -61,7 +69,7 @@ exit /b 0
 
 :launch_sys_py
 rem Launch pythonw.exe directly via Python subprocess (UTF-8 safe for Thai/CJK usernames AND py -3 safe!)
-%PY_CMD% -c "import os,subprocess,sys; d=os.path.dirname(sys.executable); pw=os.path.join(d,'pythonw.exe'); exe=pw if os.path.exists(pw) else sys.executable; subprocess.Popen([exe,'-m','idlecrews','--overlay']+sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000|0x00000008, close_fds=True)" %*
+"%PY_EXE%" %PY_ARGS% -c "import os,subprocess,sys; d=os.path.dirname(sys.executable); pw=os.path.join(d,'pythonw.exe'); exe=pw if os.path.exists(pw) else sys.executable; subprocess.Popen([exe,'-m','idlecrews','--overlay']+sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000|0x00000008, close_fds=True)" %*
 popd
 exit /b 0
 
@@ -96,7 +104,7 @@ echo.
 echo [IdleCrews] Could not install Windows overlay packages (offline or blocked pip).
 echo Launching Zero-Install Browser Preview mode instead (requires 0 extra packages)...
 echo.
-%PY_CMD% -m idlecrews %*
+"%PY_EXE%" %PY_ARGS% -m idlecrews %*
 pause
 popd
 exit /b 1

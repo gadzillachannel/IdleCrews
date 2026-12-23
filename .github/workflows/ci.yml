@@ -30,6 +30,8 @@ jobs:
             python-version: "3.10"
           - os: macos-latest
             python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.13"
         include:
           - os: ubuntu-22.04
             python-version: "3.9"
@@ -76,12 +78,13 @@ jobs:
           print(f'Checked {len(files)} JS files + {inline_n} inline scripts')
           "
 
-      - name: Validate macOS & Linux shell launchers (syntax + LF hygiene)
+      - name: Validate macOS & Linux shell launchers & scripts (syntax + LF hygiene)
         if: runner.os != 'Windows'
         run: |
           bash -n Start_Mac.command
           bash -n Start_Linux.sh
-          python -c "from pathlib import Path; [(_ for _ in ()).throw(AssertionError(f'CR in {f}')) if b'\r' in Path(f).read_bytes() else None for f in ('Start_Mac.command', 'Start_Linux.sh')]; print('LF hygiene OK')"
+          bash -n examples/webhook_examples.sh
+          python -c "from pathlib import Path; [(_ for _ in ()).throw(AssertionError(f'CR in {f}')) if b'\r' in Path(f).read_bytes() else None for f in ('Start_Mac.command', 'Start_Linux.sh', 'examples/webhook_examples.sh')]; print('LF hygiene OK')"
 
       - name: Run unit tests (zero third-party core deps)
         env:
@@ -187,7 +190,8 @@ jobs:
             exit 1
           fi
           rm -f "$OUT_BIN"
-          sed -e 's/__VERSION__/1.1.0/g' -e 's/__SHA256__/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/g' \
+          APP_VER="$(python -c "import sys; sys.path.insert(0, 'src'); import idlecrews; print(idlecrews.__version__)")"
+          sed -e "s/__VERSION__/${APP_VER}/g" -e 's/__SHA256__/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/g' \
             packaging/homebrew/idlecrews.rb.tmpl > /tmp/idlecrews_ci_check.rb
           ruby -c /tmp/idlecrews_ci_check.rb
           rm -f /tmp/idlecrews_ci_check.rb
@@ -254,10 +258,15 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
 
-      - name: Verify installed wheel CLI entrypoint & share/idlecrews assets
+      - name: Verify installed wheel CLI entrypoint & share/idlecrews assets (outside repo)
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          idlecrews --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import idlecrews, pathlib, sys; p = pathlib.Path(sys.prefix) / 'share' / 'idlecrews'; assert (p / 'ui' / 'index.html').is_file() and (p / 'examples' / 'claude_code_hook.py').is_file(); print('Wheel data-files OK:', p)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $env:TEMP
+          try {
+            idlecrews --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -c "import pathlib, sysconfig; p = pathlib.Path(sysconfig.get_path('data')) / 'share' / 'idlecrews'; assert (p / 'ui' / 'index.html').is_file() and (p / 'examples' / 'cursor_hook.py').is_file() and (p / 'examples' / 'claude_code_hook.py').is_file(), f'Missing wheel assets at {p}'; print('Wheel assets OK outside repo:', p)"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }

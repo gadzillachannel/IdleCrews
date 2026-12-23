@@ -1,0 +1,82 @@
+name: Bug Report
+description: Report a bug, overlay glitch, or AI tool detection issue in IdleCrews
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+        *(Reminder: Please remove any personal paths or secrets before pasting logs.)*
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: IdleCrews Version
+      description: Run `idlecrews --version` or check the downloaded installer/ZIP filename.
+      placeholder: "e.g. 1.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install Method
+      options:
+        - Windows 1-Click Installer (setup.exe)
+        - Windows Portable ZIP
+        - macOS Homebrew (brew install gadzillachannel/tap/idlecrews)
+        - Source ZIP (Start_Overlay.bat / Start_Mac.command / Start_Linux.sh)
+        - pip / editable source checkout
+        - Live Web Demo (GitHub Pages)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run Mode
+      options:
+        - Desktop Overlay (Windows / macOS)
+        - Browser Preview (http://127.0.0.1:47821)
+        - OBS Browser Source (?obs=1)
+        - Live Web Demo
+    validations:
+      required: true
+
+  - type: input
+    id: ai_tools
+    attributes:
+      label: AI Tools / Local Runtimes Involved (Optional)
+      placeholder: "e.g. Antigravity, Claude Code, Grok Build (Cursor), Codex CLI, ComfyUI, LM Studio, Ollama"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened & Steps to Reproduce
+      description: Describe what you expected vs. what actually happened, and the steps to trigger it.
+      placeholder: |
+        1. Launch IdleCrews via ...
+        2. Open ...
+        3. Observed ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Optional Logs / Error Output
+      description: If reproducible with `--debug`, paste the relevant redacted snippet here.
+      render: text

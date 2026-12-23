@@ -74,7 +74,7 @@ def build_web_demo(out_dir: Path) -> None:
         '  <link rel="icon" href="./favicon.ico" />\n'
         '  <meta name="description" content="IdleCrews — Interactive 3D mini-crew companion for AI coding sessions & local GPU workflows (0 AI tokens, free & open-source)." />\n'
         '  <meta property="og:title" content="IdleCrews — Live Interactive 3D Web Demo" />\n'
-        '  <meta property="og:description" content="Try IdleCrews live in your browser (0 AI tokens). Free open-source companion for Claude Code, Cursor, Codex, Antigravity, ComfyUI & Ollama." />\n'
+        '  <meta property="og:description" content="Try IdleCrews live in your browser (0 AI tokens). Free open-source companion for Antigravity, Claude Code, Grok Build (Cursor), Codex, ComfyUI, LM Studio &amp; Ollama." />\n'
         '  <meta property="og:image" content="https://gadzillachannel.github.io/IdleCrews/preview.png" />\n'
         '  <meta name="twitter:card" content="summary_large_image" />\n'
         '  <title>'
@@ -101,7 +101,11 @@ def verify_web_demo(out_dir: Path) -> None:
         raise RuntimeError("Found root-relative script src=\"/...\" in static web demo (breaks GitHub Pages subpath!)")
     if "__IDLECREWS_STATIC_DEMO__" not in txt or "demo_static_shim.js" not in txt:
         raise RuntimeError("Static demo shim not injected into index.html")
-    for rel in ["i18n.js", "engine3d.js", "demo_static_shim.js", ".nojekyll"] + [f"stage/{f}" for f in STAGE_FILES]:
+    if 'property="og:image"' not in txt:
+        raise RuntimeError("Missing og:image meta tag in generated static web demo index.html")
+    for rel in ["i18n.js", "engine3d.js", "demo_static_shim.js", ".nojekyll", "favicon.ico", "preview.png"] + [
+        f"stage/{f}" for f in STAGE_FILES
+    ]:
         if not (out_dir / rel).is_file():
             raise RuntimeError(f"Missing expected web demo asset: {rel}")
 

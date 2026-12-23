@@ -26,10 +26,15 @@ PY_BIN=""
 for cand in \
   "$(command -v python3 2>/dev/null || true)" \
   /opt/homebrew/bin/python3 \
+  /opt/homebrew/opt/python@3.*/bin/python3.* \
   /usr/local/bin/python3 \
+  /usr/local/opt/python@3.*/bin/python3.* \
   /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
   /Library/Frameworks/Python.framework/Versions/3.*/bin/python3; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
+  case "$(basename "$cand")" in
+    *-config) continue ;;
+  esac
   if [ "$cand" = "/usr/bin/python3" ]; then
     if ! xcode-select -p >/dev/null 2>&1; then
       continue
@@ -44,10 +49,12 @@ done
 if [ -z "$PY_BIN" ]; then
   echo "IdleCrews requires Python 3.9 or newer."
   echo "Install from https://www.python.org/downloads/ or run: brew install python"
+  echo "Tip: For the native 0-TCC floating macOS overlay, run: brew install gadzillachannel/tap/idlecrews"
   read -r -p "Press Enter to close..." _
   exit 1
 fi
 
+echo "Tip: For the native floating macOS overlay (zero privacy prompts), install via Homebrew: brew install gadzillachannel/tap/idlecrews"
 set +e
 "$PY_BIN" -m idlecrews "$@"
 RC=$?

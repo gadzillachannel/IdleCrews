@@ -1,4 +1,4 @@
-"""Read-only incremental Antigravity transcript.jsonl adapter (v0.8).
+"""Read-only incremental Antigravity transcript.jsonl adapter (v1.1).
 
 Watches ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl
 using mtime + byte-offset tailing (zero LLM calls, ~1-2 ms incremental polls):
