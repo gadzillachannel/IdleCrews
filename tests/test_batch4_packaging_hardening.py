@@ -117,6 +117,83 @@ class Batch4PackagingHardeningTests(unittest.TestCase):
         rc = main_mod.main(["--check-overlay-imports"])
         self.assertEqual(rc, 0)
 
+    def test_server_stop_fences_background_title_sync_and_demo_mode_stays_lazy(self) -> None:
+        """Demo mode must not eagerly spawn Antigravity title fetches, and srv.stop() must fence late disk writes."""
+        import threading
+        from idlecrews.adapters import antigravity as ag_mod
+
+        # 1. Demo-mode server does NOT spawn idlecrews-titles-bg even when LS env vars are present
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "IDLECREWS_DATA_DIR": td,
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53001",
+                    "ANTIGRAVITY_CSRF_TOKEN": "tok-demo",
+                },
+                clear=False,
+            ), mock.patch.object(ag_mod._NO_PROXY_OPENER, "open") as m_open:
+                srv = IdleCrewsServer(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="demo")
+                srv.start_background()
+                try:
+                    self.assertIsNone(srv.engine.live_adapter._titles_thread)
+                    m_open.assert_not_called()
+                finally:
+                    srv.stop()
+
+        # 2. Live-mode server with an in-flight LS title fetch MUST NOT write cache files after srv.stop()
+        entered_http = threading.Event()
+        release_http = threading.Event()
+        fake_body = json.dumps({
+            "conversations": [
+                {
+                    "id": "conv-late-1",
+                    "annotations": {"title": "Late Title"},
+                    "metadata": {"projectId": "proj-late"},
+                }
+            ]
+        }).encode("utf-8")
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n: int = -1) -> bytes:
+                return fake_body
+
+        def _slow_open(_req, timeout=15.0):
+            entered_http.set()
+            release_http.wait(timeout=3.0)
+            return _FakeResp()
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "config"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "IDLECREWS_DATA_DIR": td,
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:53001",
+                    "ANTIGRAVITY_CSRF_TOKEN": "tok-live",
+                },
+                clear=False,
+            ), mock.patch.object(ag_mod._NO_PROXY_OPENER, "open", side_effect=_slow_open):
+                srv = IdleCrewsServer(ui_dir=ROOT / "ui", host="127.0.0.1", port=0, initial_mode="live")
+                srv.start_background()
+                th = srv.engine.live_adapter._titles_thread
+                try:
+                    self.assertTrue(entered_http.wait(timeout=2.0), "Live poll did not start background title fetch")
+                finally:
+                    srv.stop()
+                # Release slow HTTP response AFTER srv.stop() — it MUST abort before writing to config/!
+                release_http.set()
+                if th is not None:
+                    th.join(timeout=2.0)
+                self.assertFalse((cfg_dir / "session_titles_cache.json").exists())
+                self.assertFalse((cfg_dir / "session_projects_cache.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

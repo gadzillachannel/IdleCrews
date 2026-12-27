@@ -180,6 +180,7 @@ class IdleCrewsServer:
         self._cached_at_mono: float = 0.0
         self._cache_gen: int = 0
         self._httpd: Optional[ThreadingHTTPServer] = None
+        self._serve_thread: Optional[threading.Thread] = None
         self._serve_lock = threading.Lock()
         self._serving: bool = False
         self._active_stamp = get_logs_dir() / ".idlecrews_active"
@@ -1135,6 +1136,8 @@ class IdleCrewsServer:
                     self._serving = False
 
         th = threading.Thread(target=_run_bg, daemon=True)
+        with self._serve_lock:
+            self._serve_thread = th
         th.start()
         return th
 
@@ -1150,7 +1153,9 @@ class IdleCrewsServer:
         with self._serve_lock:
             httpd = self._httpd
             was_serving = self._serving
+            serve_th = self._serve_thread
             self._httpd = None
+            self._serve_thread = None
         if httpd is not None:
             if was_serving:
                 try:
@@ -1161,6 +1166,12 @@ class IdleCrewsServer:
                 httpd.server_close()
             except Exception:
                 pass
+        if serve_th is not None and serve_th.is_alive() and serve_th is not threading.current_thread():
+            try:
+                serve_th.join(timeout=1.0)
+            except Exception:
+                pass
+        self.engine.close()
         self._clear_active_stamp()
 
     def serve_forever(self, on_bound=None) -> None:

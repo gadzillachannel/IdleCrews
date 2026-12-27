@@ -57,6 +57,24 @@ class WorldEngine:
         if self._respect_saved_mode and self.preferred_mode in ("live", "demo"):
             self.mode = self.preferred_mode  # type: ignore[assignment]
 
+    def close(self) -> None:
+        """Stop background adapter I/O cleanly on server shutdown."""
+        for ad in (
+            self.live_adapter,
+            self.claude_code_adapter,
+            self.codex_cli_adapter,
+            self.lmstudio_chat_adapter,
+            self.local_ai_adapter,
+            self.webhook_adapter,
+            self.demo_adapter,
+        ):
+            fn = getattr(ad, "close", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
     def _load_style(self) -> None:
         try:
             if self._style_path.exists():

@@ -320,9 +320,24 @@ class AntigravityAdapter(AgentAdapter):
         self._session_titles: Dict[str, str] = {}
         self._session_projects: Dict[str, str] = {}
         self._titles_lock = threading.Lock()
+        self._titles_io_lock = threading.Lock()
         self._titles_fetching: bool = False
+        self._titles_thread: Optional[threading.Thread] = None
+        self._closed: bool = False
         self._last_api_titles_mono: Optional[float] = None
-        self._refresh_session_titles(time.time())
+        self._refresh_session_titles(time.time(), allow_bg_fetch=False)
+
+    def close(self) -> None:
+        """Fence off background title cache writes so shutdown never recreates deleted files."""
+        with self._titles_io_lock:
+            with self._titles_lock:
+                self._closed = True
+                th = self._titles_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            try:
+                th.join(timeout=0.05)
+            except Exception:
+                pass
 
     @staticmethod
     def _uri_basename(uri: str) -> str:
@@ -638,6 +653,8 @@ class AntigravityAdapter(AgentAdapter):
     def _fetch_api_titles_bg(self, addr: str, tok: str) -> None:
         """Non-blocking background title sync so slow/closed LS ports NEVER stall poll() or server._lock!"""
         try:
+            if self._closed:
+                return
             parsed = self._parse_loopback_addr(addr)
             if parsed is None or "\r" in tok or "\n" in tok:
                 return
@@ -655,7 +672,7 @@ class AntigravityAdapter(AgentAdapter):
             )
             with _NO_PROXY_OPENER.open(req, timeout=15.0) as resp:
                 payload = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="ignore"))
-            if not isinstance(payload, dict):
+            if self._closed or not isinstance(payload, dict):
                 return
             updates: Dict[str, str] = {}
             proj_updates: Dict[str, str] = {}
@@ -676,23 +693,6 @@ class AntigravityAdapter(AgentAdapter):
                     pid = str(meta.get("projectId") or "").strip()
                     if pid:
                         proj_updates[cid] = pid
-            if not updates and not proj_updates and self._titles_cache_path.exists():
-                return
-            changed = False
-            proj_changed = False
-            snapshot: Dict[str, str] = {}
-            proj_snapshot: Dict[str, str] = {}
-            with self._titles_lock:
-                for cid, title in updates.items():
-                    if self._session_titles.get(cid) != title:
-                        self._session_titles[cid] = title
-                        changed = True
-                for cid, pid in proj_updates.items():
-                    if self._session_projects.get(cid) != pid:
-                        self._session_projects[cid] = pid
-                        proj_changed = True
-                snapshot = dict(self._session_titles)
-                proj_snapshot = dict(self._session_projects)
 
             def _atomic_dump(target_p: Path, mapping: Dict[str, str]) -> Optional[float]:
                 target_p.parent.mkdir(parents=True, exist_ok=True)
@@ -723,24 +723,49 @@ class AntigravityAdapter(AgentAdapter):
                         except OSError:
                             pass
 
-            if changed or not self._titles_cache_path.exists():
-                mt_t = _atomic_dump(self._titles_cache_path, snapshot)
-                if mt_t is not None:
-                    with self._titles_lock:
-                        self._titles_cache_mtime = mt_t
-            if proj_changed or (proj_snapshot and not self._projects_cache_path.exists()):
-                mt_p = _atomic_dump(self._projects_cache_path, proj_snapshot)
-                if mt_p is not None:
-                    with self._titles_lock:
-                        self._projects_cache_mtime = mt_p
+            # Serialize filesystem writes with close() so stopped servers never recreate deleted dirs/files!
+            with self._titles_io_lock:
+                if self._closed:
+                    return
+                if not updates and not proj_updates and self._titles_cache_path.exists():
+                    return
+                changed = False
+                proj_changed = False
+                snapshot: Dict[str, str] = {}
+                proj_snapshot: Dict[str, str] = {}
+                with self._titles_lock:
+                    if self._closed:
+                        return
+                    for cid, title in updates.items():
+                        if self._session_titles.get(cid) != title:
+                            self._session_titles[cid] = title
+                            changed = True
+                    for cid, pid in proj_updates.items():
+                        if self._session_projects.get(cid) != pid:
+                            self._session_projects[cid] = pid
+                            proj_changed = True
+                    snapshot = dict(self._session_titles)
+                    proj_snapshot = dict(self._session_projects)
+                if changed or not self._titles_cache_path.exists():
+                    mt_t = _atomic_dump(self._titles_cache_path, snapshot)
+                    if mt_t is not None:
+                        with self._titles_lock:
+                            self._titles_cache_mtime = mt_t
+                if proj_changed or (proj_snapshot and not self._projects_cache_path.exists()):
+                    mt_p = _atomic_dump(self._projects_cache_path, proj_snapshot)
+                    if mt_p is not None:
+                        with self._titles_lock:
+                            self._projects_cache_mtime = mt_p
         except Exception:
             pass
         finally:
             with self._titles_lock:
                 self._titles_fetching = False
 
-    def _refresh_session_titles(self, now: float) -> None:
+    def _refresh_session_titles(self, now: float, *, allow_bg_fetch: bool = True) -> None:
         """Load real Antigravity sidebar titles from local cache or non-blocking background ConversationService."""
+        if self._closed:
+            return
         # 1. Reload local title & project caches if modified (commit mtime ONLY after JSON succeeds!)
         try:
             if self._titles_cache_path.exists():
@@ -776,6 +801,8 @@ class AntigravityAdapter(AgentAdapter):
         except Exception:
             pass
 
+        if not allow_bg_fetch or self._closed:
+            return
         # 2. If running with documented LS env vars, refresh asynchronously (NEVER block poll()!)
         addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
         tok = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
@@ -783,18 +810,24 @@ class AntigravityAdapter(AgentAdapter):
             return
         mono = time.monotonic()
         with self._titles_lock:
-            if self._titles_fetching:
+            if self._closed or self._titles_fetching:
                 return
             if self._last_api_titles_mono is not None and (mono - self._last_api_titles_mono) < 20.0:
                 return
             self._last_api_titles_mono = mono
             self._titles_fetching = True
-        threading.Thread(
-            target=self._fetch_api_titles_bg,
-            args=(addr, tok),
-            name="idlecrews-titles-bg",
-            daemon=True,
-        ).start()
+            th = threading.Thread(
+                target=self._fetch_api_titles_bg,
+                args=(addr, tok),
+                name="idlecrews-titles-bg",
+                daemon=True,
+            )
+            self._titles_thread = th
+        try:
+            th.start()
+        except RuntimeError:
+            with self._titles_lock:
+                self._titles_fetching = False
 
     def _next_pulse_id(self) -> str:
         self._pulse_seq += 1
