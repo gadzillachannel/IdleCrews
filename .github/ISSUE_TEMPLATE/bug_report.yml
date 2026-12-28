@@ -26,7 +26,7 @@ body:
     attributes:
       label: IdleCrews Version
       description: Run `idlecrews --version` or check the downloaded installer/ZIP filename.
-      placeholder: "e.g. 1.1.0"
+      placeholder: "e.g. 1.1.1"
     validations:
       required: true
 

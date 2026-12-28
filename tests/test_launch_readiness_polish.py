@@ -159,6 +159,14 @@ class ReleaseNotesBuilderTests(unittest.TestCase):
         self.assertNotIn("## [1.0.2]", notes)
         self.assertNotIn("Rejected `send_message` Rollback", notes)
 
+        # Also verify current v1.1.1 section extracts cleanly with zero v1.1.0 bleed
+        notes_111 = mod.build_release_notes("v1.1.1", cl_text, repo="gadzillachannel/IdleCrews")
+        self.assertIn("IdleCrews-v1.1.1-windows-setup.exe", notes_111)
+        self.assertIn("## What's Changed in v1.1.1", notes_111)
+        self.assertIn("Windows Auto-Launch `hooks.json` Reconciliation", notes_111)
+        self.assertNotIn("## [1.1.0]", notes_111)
+        self.assertNotIn("Zero-TCC Native macOS Floating Overlay & Homebrew Formula", notes_111)
+
         # Missing version gracefully falls back without crashing
         fb = mod.build_release_notes("9.9.9-rc1", cl_text, repo="gadzillachannel/IdleCrews")
         self.assertIn("IdleCrews-v9.9.9-rc1-windows-setup.exe", fb)
